@@ -554,12 +554,19 @@ def predict_disease(
             data={k: v[1] for k, v in form_data.items()},
             timeout=60
         )
-        response.raise_for_status()
+        if response.status_code >= 400:
+            try:
+                detail = response.json().get("detail", response.text)
+            except ValueError:
+                detail = response.text
+            raise HTTPException(status_code=response.status_code, detail=detail)
         return JSONResponse(content=response.json())
     except requests.exceptions.ConnectionError:
         raise HTTPException(status_code=503, detail="Disease detection service is unavailable")
     except requests.exceptions.Timeout:
         raise HTTPException(status_code=504, detail="Disease detection service timed out")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

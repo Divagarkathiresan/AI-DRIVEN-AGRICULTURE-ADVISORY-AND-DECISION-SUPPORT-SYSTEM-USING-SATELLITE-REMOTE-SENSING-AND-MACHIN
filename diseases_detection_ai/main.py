@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import torch
 import torch.nn.functional as F
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 import io
 import json
 import sys
@@ -192,12 +192,24 @@ async def predict_disease(
     
     try:
         # Validate file type
-        if not file.content_type.startswith('image/'):
+        if not (file.content_type or '').startswith('image/'):
             raise HTTPException(status_code=400, detail="File must be an image")
         
         # Read and process image
         image_data = await file.read()
-        image = Image.open(io.BytesIO(image_data)).convert('RGB')
+        if not image_data:
+            raise HTTPException(status_code=400, detail="The uploaded image is empty")
+
+        try:
+            # Verify the file bytes instead of trusting the client supplied MIME
+            # type. Reopen it afterwards because verify() consumes the stream.
+            Image.open(io.BytesIO(image_data)).verify()
+            image = Image.open(io.BytesIO(image_data)).convert('RGB')
+        except (UnidentifiedImageError, OSError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded file is not a valid image. Please choose a JPEG, PNG, or WebP leaf photo.",
+            ) from exc
         
         # Preprocess image
         from torchvision import transforms

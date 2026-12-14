@@ -294,9 +294,10 @@ export const predictDisease = async (payload: {
   }
 
   const client = DISEASE_API_BASE_URL === getApiBaseUrl(8000) ? apiClient : diseaseApiClient;
-  const { data } = await client.post(DISEASE_PREDICT_PATH, formData, {
-    headers: Platform.OS === "web" ? undefined : { "Content-Type": "multipart/form-data" },
-  });
+  // Do not set Content-Type here. Axios must generate the multipart boundary;
+  // setting it manually can make React Native send a part whose contents cannot
+  // be reconstructed correctly by the API.
+  const { data } = await client.post(DISEASE_PREDICT_PATH, formData);
 
   return data;
 };

@@ -6,6 +6,10 @@ npx expo start
 npx expo start --dev-client --lan --clear
 
 
+cd frontend
+nvm use 20
+npx expo start --web --clear
+
 # Use this command alone
 cd /Users/sanjana/Desktop/Projects/Smart-Agriculture-Advisory-using-AI-main/frontend
 nvm use 20

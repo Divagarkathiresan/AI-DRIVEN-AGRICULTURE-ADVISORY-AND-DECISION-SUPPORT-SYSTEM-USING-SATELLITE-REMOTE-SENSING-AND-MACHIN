@@ -2,11 +2,16 @@
 
 import os
 from datetime import datetime, timedelta, timezone
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from bson import ObjectId
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
+
+from .database import connection
 
 
 JWT_ALGORITHM = "HS256"
@@ -17,6 +22,14 @@ class CurrentUser(BaseModel):
     """Identity recovered from a validated application JWT."""
 
     user_id: str
+    local_test: bool = False
+    legacy_farm_owner: str | None = None
+
+    @property
+    def farm_owner_ids(self) -> tuple[str, ...]:
+        if self.legacy_farm_owner:
+            return self.user_id, self.legacy_farm_owner
+        return (self.user_id,)
 
 
 def _jwt_secret() -> str:
@@ -26,7 +39,7 @@ def _jwt_secret() -> str:
     return secret
 
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(user_id: str, *, local_test: bool = False) -> str:
     """Create a short-lived token whose `userId` claim identifies the user."""
     expires_in_minutes = int(os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
     now = datetime.now(timezone.utc)
@@ -36,6 +49,8 @@ def create_access_token(user_id: str) -> str:
         "iat": now,
         "exp": now + timedelta(minutes=expires_in_minutes),
     }
+    if local_test:
+        payload["local_test"] = True
     return jwt.encode(payload, _jwt_secret(), algorithm=JWT_ALGORITHM)
 
 
@@ -57,6 +72,69 @@ def get_current_user(
         user_id = payload.get("userId")
         if not isinstance(user_id, str) or not user_id:
             raise unauthorized
-        return CurrentUser(user_id=user_id)
+        return CurrentUser(user_id=user_id, local_test=payload.get("local_test") is True)
     except jwt.PyJWTError:
         raise unauthorized
+
+
+def account_role(account: dict) -> str:
+    return account.get("role", "farmer")
+
+
+def _loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    if not host:
+        return False
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def local_test_login_enabled(request: Request) -> bool:
+    if os.getenv("ENABLE_LOCAL_TEST_LOGIN") != "1" or not request.client:
+        return False
+    if not _loopback(request.client.host) or not _loopback(request.url.hostname):
+        return False
+    origin = request.headers.get("origin")
+    try:
+        return origin is None or _loopback(urlsplit(origin).hostname)
+    except ValueError:
+        return False
+
+
+def get_account(request: Request, current_user: CurrentUser = Depends(get_current_user)) -> dict:
+    if not ObjectId.is_valid(current_user.user_id):
+        raise HTTPException(status_code=401, detail="Account not found")
+    account = connection.users_collection.find_one({"_id": ObjectId(current_user.user_id)})
+    if not account or ((current_user.local_test or account.get("local_test"))
+                       and not local_test_login_enabled(request)):
+        raise HTTPException(status_code=401, detail="Account not found")
+    if (current_user.local_test and not account.get("local_test")
+            and current_user.user_id != os.getenv("LOCAL_TEST_FARMER_USER_ID")):
+        raise HTTPException(status_code=401, detail="Test account is no longer enabled")
+    return account
+
+
+def require_farmer(account: dict = Depends(get_account)) -> CurrentUser:
+    if account_role(account) != "farmer":
+        raise HTTPException(status_code=403, detail="Farmer account required")
+    user_id = str(account["_id"])
+    phone = account.get("phone")
+    legacy_owner = None
+    if (
+        not account.get("local_test")
+        and isinstance(phone, str)
+        and phone.startswith("+91")
+        and account.get("uid") == phone
+        and connection.users_collection.count_documents({"phone": phone}, limit=2) == 1
+    ):
+        legacy_owner = phone
+    return CurrentUser(user_id=user_id, legacy_farm_owner=legacy_owner)
+
+
+def require_buyer(account: dict = Depends(get_account)) -> dict:
+    if account_role(account) != "buyer":
+        raise HTTPException(status_code=403, detail="Buyer account required")
+    return account

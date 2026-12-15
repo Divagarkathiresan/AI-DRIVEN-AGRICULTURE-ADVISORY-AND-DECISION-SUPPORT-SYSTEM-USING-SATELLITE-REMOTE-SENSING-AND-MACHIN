@@ -1,0 +1,6 @@
+#!/Users/alex-nts0681/AI-DRIVEN-AGRICULTURE-ADVISORY-AND-DECISION-SUPPORT-SYSTEM-USING-SATELLITE-REMOTE-SENSING-AND-MACHIN/backend/.venv/bin/python
+import sys
+from bokeh.__main__ import main
+if __name__ == '__main__':
+    sys.argv[0] = sys.argv[0].removesuffix('.exe')
+    sys.exit(main())

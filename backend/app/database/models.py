@@ -1,29 +1,8 @@
 from . import connection
-from datetime import datetime, timedelta
+from datetime import datetime
 
 def save_prediction(data):
     return connection.predictions_collection.insert_one(data)
-
-def register_user(data):
-    return connection.users_collection.insert_one(data)
-
-def store_otp(phone: str, otp: str):
-    expires_at = datetime.utcnow() + timedelta(minutes=5)
-    connection.otp_collection.replace_one(
-        {"phone": phone},
-        {"phone": phone, "otp": otp, "expires_at": expires_at.isoformat()},
-        upsert=True
-    )
-
-def verify_otp(phone: str, otp: str):
-    record = connection.otp_collection.find_one({"phone": phone})
-    if not record:
-        return "not_found"
-    if datetime.utcnow() > datetime.fromisoformat(record["expires_at"]):
-        return "expired"
-    if record["otp"] != otp:
-        return "invalid"
-    return "success"
 
 def create_farm(data: dict):
     return connection.farms_collection.insert_one(data)
@@ -32,11 +11,15 @@ def get_farm_by_id(farm_id: str):
     from bson import ObjectId
     return connection.farms_collection.find_one({"_id": ObjectId(farm_id)})
 
-def get_farms_by_user(user_id: str):
-    farms = connection.farms_collection.find({"user_id": user_id})
+def get_farms_by_user(owner_ids: tuple[str, ...]):
+    from bson import ObjectId
+
+    owners = [*owner_ids, ObjectId(owner_ids[0])]
+    farms = connection.farms_collection.find({"user_id": {"$in": owners}})
     result = []
     for farm in farms:
         farm["_id"] = str(farm["_id"])
+        farm["user_id"] = str(farm["user_id"])
         result.append(farm)
     return result
 

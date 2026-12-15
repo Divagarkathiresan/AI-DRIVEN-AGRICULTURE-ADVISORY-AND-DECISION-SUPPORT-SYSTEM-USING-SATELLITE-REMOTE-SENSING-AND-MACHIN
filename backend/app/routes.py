@@ -1,5 +1,3 @@
-import os
-import random
 import requests
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Response
@@ -8,13 +6,13 @@ from datetime import date, datetime, timedelta
 from typing import Optional, List
 
 from .model_loader import model, encoder, predict_price
-from .schemas import CropInput, UserRegister, SendOTPRequest, VerifyOTPRequest, MarketPriceRequest
+from .schemas import CropInput, MarketPriceRequest
 from .farm_schema import Farm
 from .irrigation_report_schema import IrrigationReport
 from .carbon_schema import CarbonCreditRequest
-from .auth import CurrentUser, create_access_token, get_current_user
+from .auth import CurrentUser, require_farmer
 from .carbon.carbon_service import generate_carbon_report
-from .database.models import save_prediction, register_user, store_otp, verify_otp, create_farm, get_farm_by_id, get_farms_by_user, get_irrigation_report_by_date, get_irrigation_reports_by_farm, save_irrigation_report, get_market_price_history, save_carbon_report, get_carbon_reports_by_farm, get_carbon_report_by_farm
+from .database.models import save_prediction, create_farm, get_farm_by_id, get_farms_by_user, get_irrigation_report_by_date, get_irrigation_reports_by_farm, save_irrigation_report, get_market_price_history, save_carbon_report, get_carbon_reports_by_farm, get_carbon_report_by_farm
 from .database import connection
 from irrigation.irrigation_service import IrrigationService
 from pymongo.errors import DuplicateKeyError
@@ -98,12 +96,12 @@ def compute_crop_stage(crop_name: Optional[str], crop_day: Optional[int]) -> Opt
 def get_irrigation_report(
     farm_id: str,
     report_date: date = Query(default_factory=date.today),
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(require_farmer)
 ):
     farm = get_farm_by_id(farm_id)
     if not farm:
         raise HTTPException(status_code=404, detail="Farm not found")
-    if farm.get("user_id") != current_user.user_id:
+    if str(farm.get("user_id")) not in current_user.farm_owner_ids:
         raise HTTPException(status_code=403, detail="You do not have access to this farm")
 
     report = get_irrigation_report_by_date(farm_id, report_date.isoformat())
@@ -234,12 +232,12 @@ def _generate_plan_for_date(farm_id: str, farm: dict, report_date: date):
 def get_irrigation_plan(
     farm_id: str,
     report_date: date = Query(default_factory=date.today),
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(require_farmer)
 ):
     farm = get_farm_by_id(farm_id)
     if not farm:
         raise HTTPException(status_code=404, detail="Farm not found")
-    if farm.get("user_id") != current_user.user_id:
+    if str(farm.get("user_id")) not in current_user.farm_owner_ids:
         raise HTTPException(status_code=403, detail="You do not have access to this farm")
 
     return _generate_plan_for_date(farm_id, farm, report_date)
@@ -250,7 +248,7 @@ def get_irrigation_plan_bulk(
     farm_id: str,
     start_date: date = Query(...),
     end_date: date = Query(...),
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(require_farmer)
 ):
     if end_date < start_date:
         raise HTTPException(status_code=400, detail="end_date must be >= start_date")
@@ -258,7 +256,7 @@ def get_irrigation_plan_bulk(
     farm = get_farm_by_id(farm_id)
     if not farm:
         raise HTTPException(status_code=404, detail="Farm not found")
-    if farm.get("user_id") != current_user.user_id:
+    if str(farm.get("user_id")) not in current_user.farm_owner_ids:
         raise HTTPException(status_code=403, detail="You do not have access to this farm")
 
     results = []
@@ -284,7 +282,7 @@ def get_irrigation_plan_bulk(
 def create_irrigation_report(
     farm_id: str,
     report: IrrigationReport,
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(require_farmer),
 ):
     """Store a complete irrigation report for a farm owned by the caller."""
     if report.farm_id != farm_id:
@@ -296,7 +294,7 @@ def create_irrigation_report(
     farm = get_farm_by_id(farm_id)
     if not farm:
         raise HTTPException(status_code=404, detail="Farm not found")
-    if farm.get("user_id") != current_user.user_id:
+    if str(farm.get("user_id")) not in current_user.farm_owner_ids:
         raise HTTPException(status_code=403, detail="You do not have access to this farm")
 
     existing_report = get_irrigation_report_by_date(
@@ -340,7 +338,7 @@ def create_irrigation_report(
     }
 
 @router.post("/predict")
-def predict_crop(data: CropInput, current_user: CurrentUser = Depends(get_current_user)):
+def predict_crop(data: CropInput, current_user: CurrentUser = Depends(require_farmer)):
 
     sample = pd.DataFrame({
         "N": [data.N],
@@ -374,82 +372,15 @@ def predict_crop(data: CropInput, current_user: CurrentUser = Depends(get_curren
     return {"recommended_crop": recommended_crop}
 
 
-@router.post("/register")
-def register(data: UserRegister, current_user: CurrentUser = Depends(get_current_user)):
-    if data.uid != current_user.user_id:
-        raise HTTPException(status_code=403, detail="You can only register your own user ID")
-    user = {
-        "uid": data.uid,
-        "phone": data.phone,
-        "name": data.name,
-        "created_at": str(date.today())
-    }
-    register_user(user)
-    return {"message": "User registered successfully"}
-
-
-@router.post("/auth/send-otp")
-def send_otp(data: SendOTPRequest):
-    otp = str(random.randint(100000, 999999))
-
-    api_key = os.getenv("FAST2SMS_API_KEY")
-
-    response = requests.post(
-        "https://www.fast2sms.com/dev/bulkV2",
-        headers={"authorization": api_key},
-        json={
-            "message": otp,
-            "route": "q",
-            "numbers": data.phone
-        }
-    )
-
-    if response.status_code != 200 or not response.json().get("return"):
-        raise HTTPException(status_code=500, detail="Failed to send OTP")
-
-    store_otp(data.phone, otp)
-
-    return {"success": True, "message": "OTP sent successfully"}
-
-
-@router.post("/auth/verify-otp")
-def check_otp(data: VerifyOTPRequest):
-    result = verify_otp(data.phone, data.otp)
-
-    if result == "not_found":
-        raise HTTPException(status_code=404, detail="Phone number not found")
-    if result == "expired":
-        raise HTTPException(status_code=410, detail="OTP has expired")
-    if result == "invalid":
-        raise HTTPException(status_code=400, detail="Invalid OTP")
-
-    user = connection.users_collection.find_one({"phone": data.phone})
-    if not user or not user.get("uid"):
-        raise HTTPException(status_code=404, detail="User not registered")
-
-    user_id = str(user["_id"])
-    connection.users_collection.update_one(
-        {"_id": user["_id"]}, {"$set": {"last_login": datetime.utcnow()}}
-    )
-
-    return {
-        "success": True,
-        "message": "OTP verified successfully",
-        "userId": user_id,
-        "access_token": create_access_token(user_id),
-        "token_type": "bearer",
-    }
-
-
 @router.get("/farm/{farm_id}/irrigation/reports")
 def get_farm_irrigation_reports(
     farm_id: str,
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(require_farmer)
 ):
     farm = get_farm_by_id(farm_id)
     if not farm:
         raise HTTPException(status_code=404, detail="Farm not found")
-    if farm.get("user_id") != current_user.user_id:
+    if str(farm.get("user_id")) not in current_user.farm_owner_ids:
         raise HTTPException(status_code=403, detail="You do not have access to this farm")
 
     reports = get_irrigation_reports_by_farm(farm_id)
@@ -457,13 +388,13 @@ def get_farm_irrigation_reports(
 
 
 @router.get("/farms")
-def get_user_farms(current_user: CurrentUser = Depends(get_current_user)):
-    farms = get_farms_by_user(current_user.user_id)
+def get_user_farms(current_user: CurrentUser = Depends(require_farmer)):
+    farms = get_farms_by_user(current_user.farm_owner_ids)
     return {"farms": farms}
 
 
 @router.post("/farm")
-def add_farm(data: Farm, current_user: CurrentUser = Depends(get_current_user)):
+def add_farm(data: Farm, current_user: CurrentUser = Depends(require_farmer)):
     farm = data.model_dump()
     farm["user_id"] = current_user.user_id
     result = create_farm(farm)
@@ -474,13 +405,13 @@ def add_farm(data: Farm, current_user: CurrentUser = Depends(get_current_user)):
 def calculate_carbon_credit(
     data: CarbonCreditRequest,
     response: Response,
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(require_farmer),
 ):
     """Create an estimate from the complete farm-practice request body."""
     farm = get_farm_by_id(data.farm_id)
     if not farm:
         raise HTTPException(status_code=404, detail="Farm not found")
-    if farm.get("user_id") != current_user.user_id:
+    if str(farm.get("user_id")) not in current_user.farm_owner_ids:
         raise HTTPException(status_code=403, detail="You do not have access to this farm")
 
     existing_report = get_carbon_report_by_farm(data.farm_id)
@@ -509,13 +440,13 @@ def calculate_carbon_credit(
 
 @router.get("/farm/{farm_id}/carbon-credit")
 def get_carbon_reports(
-    farm_id: str, current_user: CurrentUser = Depends(get_current_user)
+    farm_id: str, current_user: CurrentUser = Depends(require_farmer)
 ):
     """Return the caller's saved carbon-credit potential estimates for a farm."""
     farm = get_farm_by_id(farm_id)
     if not farm:
         raise HTTPException(status_code=404, detail="Farm not found")
-    if farm.get("user_id") != current_user.user_id:
+    if str(farm.get("user_id")) not in current_user.farm_owner_ids:
         raise HTTPException(status_code=403, detail="You do not have access to this farm")
 
     return {"farm_id": farm_id, "reports": get_carbon_reports_by_farm(farm_id)}
@@ -529,7 +460,7 @@ def predict_disease(
     weather_temperature: Optional[float] = Form(None),
     weather_rainfall: Optional[float] = Form(None),
     growth_stage: Optional[str] = Form(None),
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(require_farmer)
 ):
     DISEASE_API_URL = "http://localhost:8001/predict"
 
@@ -574,7 +505,7 @@ def predict_disease(
 @router.post("/market/predict")
 def predict_market_price(
     data: MarketPriceRequest,
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(require_farmer)
 ):
     allowed_crops = ["Tomato", "Potato", "Pepper"]
 

@@ -4,6 +4,8 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
 from .routes import router
+from .auth_routes import router as auth_router
+from .supply_chain import router as supply_chain_router
 from .database import connection as db_conn
 from .database.connection import connect
 
@@ -25,6 +27,8 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 app.mount("/output", StaticFiles(directory=OUTPUT_DIR), name="output")
 
 app.include_router(router)
+app.include_router(auth_router)
+app.include_router(supply_chain_router)
 
 @app.on_event("startup")
 def startup():

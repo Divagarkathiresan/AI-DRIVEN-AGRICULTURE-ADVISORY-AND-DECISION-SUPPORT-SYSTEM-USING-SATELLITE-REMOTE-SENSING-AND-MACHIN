@@ -1,6 +1,6 @@
 import joblib
-import pandas as pd
 from pathlib import Path
+from xgboost import DMatrix
 
 _saved = Path(__file__).resolve().parent.parent / "saved_models"
 
@@ -52,5 +52,11 @@ def predict_price(
         "max_price": max_price,
     }
 
-    X = pd.DataFrame([row])[_market_features]
-    return round(float(_market_model.predict(X)[0]), 2)
+    features = DMatrix(
+        [[row[feature] for feature in _market_features]],
+        feature_names=_market_features,
+    )
+    booster = _market_model.get_booster()
+    best_iteration = booster.attr("best_iteration")
+    iteration_range = (0, int(best_iteration) + 1) if best_iteration is not None else (0, 0)
+    return round(float(booster.predict(features, iteration_range=iteration_range)[0]), 2)

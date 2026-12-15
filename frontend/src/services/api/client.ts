@@ -3,7 +3,8 @@ import { router } from "expo-router";
 import { Platform } from "react-native";
 import { create, type AxiosResponse } from "axios";
 
-import { clearAuthSession, getAccessToken } from "@/services/authStorage";
+import { getAccessToken } from "@/services/authStorage";
+import { useAppStore } from "@/store/appStore";
 
 export const getApiBaseUrl = (port = 8000) => {
   if (process.env.EXPO_PUBLIC_API_BASE_URL) {
@@ -79,8 +80,12 @@ apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
     if (error.response?.status === 401) {
-      await clearAuthSession();
-      router.replace("/login" as never);
+      const auth = useAppStore.getState();
+      const sentToken = error.config?.headers?.Authorization;
+      if (auth.auth.accessToken && sentToken === `Bearer ${auth.auth.accessToken}`) {
+        await auth.logout();
+        router.replace("/login" as never);
+      }
       return Promise.reject(new Error("Your session has expired. Please log in again."));
     }
 
@@ -88,7 +93,12 @@ apiClient.interceptors.response.use(
     const status = error.response?.status;
     const shouldRetry = !status || status >= 500;
 
-    if (!shouldRetry || !config || config.__retryCount >= 1) {
+    const route = config?.url ?? "";
+    const isModuleWrite = config?.method !== "get"
+      && (route.startsWith("/auth/") || route.startsWith("/supply-chain/") || route === "/buyer/profile");
+    const safeToRetry = !isModuleWrite || (route === "/supply-chain/orders" && config?.method === "post");
+
+    if (!shouldRetry || !config || !safeToRetry || config.__retryCount >= 1) {
       const message = getErrorMessage(error);
       return Promise.reject(new Error(message));
     }

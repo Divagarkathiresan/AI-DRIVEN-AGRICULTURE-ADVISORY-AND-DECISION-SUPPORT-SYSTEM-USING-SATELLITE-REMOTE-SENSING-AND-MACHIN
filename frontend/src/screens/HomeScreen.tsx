@@ -1,18 +1,20 @@
 import React, { useEffect } from "react";
 import { router } from "expo-router";
-import { Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { CloudSun, Leaf, Menu, MessageCircle, Sprout, Store, TestTube2, UserRound } from "lucide-react-native";
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { CloudSun, Leaf, Package, MessageCircle, Sprout, Store, TestTube2, UserRound } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
-import { Card, SectionHeader } from "@/components/ui";
+import { AppButton, Card, SectionHeader } from "@/components/ui";
 import { Illustration } from "@/components/illustrations";
+import { useFarmerAccount, useFarmerFarms } from "@/hooks/use-farmer-data";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 
 export function HomeScreen() {
   const auth = useAppStore((state) => state.auth);
-  const farms = useAppStore((state) => state.farms);
-  const currentFarm = farms[0];
+  const account = useFarmerAccount();
+  const farms = useFarmerFarms();
+  const currentFarm = farms.data?.[0];
 
   useEffect(() => {
     if (Platform.OS === "web") return;
@@ -37,7 +39,7 @@ export function HomeScreen() {
       </View>
 
       <View>
-        <Text style={styles.greeting}>Hello, {auth.name || "Farmer"} 👋</Text>
+        <Text style={styles.greeting}>Hello, {account.data?.name || auth.name || "Farmer"} 👋</Text>
         <Text style={styles.caption}>Here&apos;s what&apos;s happening in your farm today.</Text>
       </View>
 
@@ -67,23 +69,37 @@ export function HomeScreen() {
         <QuickAction title="Disease Prediction" icon={<Leaf size={22} color={palette.primary} />} onPress={() => router.push("/disease-prediction" as never)} />
       </View>
 
+      <SectionHeader title="Supply Chain Management" />
+      <QuickAction title="Manage listings and orders" icon={<Package size={22} color={palette.primary} />} onPress={() => router.push("/supply-chain")} />
+
       <SectionHeader title="Farm Overview" />
-      <View style={styles.overviewGrid}>
-        <Card style={styles.overviewCard}>
-          <View style={styles.overviewIcon}><Leaf size={19} color={palette.primary} /></View>
-          <Text style={styles.cardLabel}>Current Crop</Text>
-          <Text style={styles.cardTitle}>{currentFarm?.crop_name || "No crop added"}</Text>
-          <Text style={styles.cardMeta}>Stage: {currentFarm?.planting_date ? "Growing" : "Planning"}</Text>
-          <Text style={styles.cardMeta}>Days remaining: {currentFarm ? "Monitoring" : "--"}</Text>
+      {farms.isPending ? (
+        <ActivityIndicator color={palette.primary} accessibilityLabel="Loading farms" />
+      ) : farms.isError ? (
+        <Card>
+          <Text accessibilityRole="alert" style={styles.cardMeta}>Unable to load your farms.</Text>
+          <AppButton title="Retry farms" variant="secondary" onPress={() => farms.refetch()} />
         </Card>
-        <Card style={styles.overviewCard}>
-          <View style={styles.overviewIcon}><TestTube2 size={19} color={palette.primary} /></View>
-          <Text style={styles.cardLabel}>Soil Health</Text>
-          <Text style={styles.cardTitle}>{currentFarm?.soil_type || "Balanced"}</Text>
-          <StatusBadge label="Good" tone="success" />
-          <Text style={styles.cardMeta}>pH and NPK tracked via recommendations</Text>
+      ) : currentFarm ? (
+        <View style={styles.overviewGrid}>
+          <Card style={styles.overviewCard}>
+            <View style={styles.overviewIcon}><Leaf size={19} color={palette.primary} /></View>
+            <Text style={styles.cardLabel}>Current Crop</Text>
+            <Text style={styles.cardTitle}>{currentFarm.crop_name || "Crop unspecified"}</Text>
+            <Text style={styles.cardMeta}>{currentFarm.farm_name}</Text>
+          </Card>
+          <Card style={styles.overviewCard}>
+            <View style={styles.overviewIcon}><TestTube2 size={19} color={palette.primary} /></View>
+            <Text style={styles.cardLabel}>Soil Type</Text>
+            <Text style={styles.cardTitle}>{currentFarm.soil_type || "Soil type unspecified"}</Text>
+          </Card>
+        </View>
+      ) : (
+        <Card>
+          <Text style={styles.cardMeta}>No farms are saved for this account.</Text>
+          <AppButton title="Add Farm" variant="secondary" onPress={() => router.push("/add-farm")} />
         </Card>
-      </View>
+      )}
     </AppScreen>
   );
 }
@@ -103,16 +119,6 @@ function QuickAction({ title, icon, onPress }: { title: string; icon: React.Reac
       <View style={styles.quickIcon}>{icon}</View>
       <Text style={styles.quickTitle}>{title}</Text>
     </Pressable>
-  );
-}
-
-function StatusBadge({ label, tone }: { label: string; tone: "success" | "warning" | "danger" }) {
-  const color = tone === "success" ? palette.success : tone === "warning" ? palette.warning : palette.danger;
-  return (
-    <View style={[styles.badge, { backgroundColor: `${color}18` }]}>
-      <View style={[styles.badgeDot, { backgroundColor: color }]} />
-      <Text style={[styles.badgeText, { color }]}>{label}</Text>
-    </View>
   );
 }
 
@@ -248,23 +254,5 @@ const styles = StyleSheet.create({
     color: palette.muted,
     fontSize: 12,
     fontWeight: "700",
-  },
-  badge: {
-    alignSelf: "flex-start",
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  badgeDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
-  badgeText: {
-    fontSize: 12,
-    fontWeight: "900",
   },
 });

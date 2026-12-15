@@ -5,7 +5,8 @@ import { BookOpen, ChevronRight, CircleHelp, ClipboardList, FileText, LogOut, Ma
 
 import { Illustration } from "@/components/illustrations";
 import { AppScreen } from "@/components/screen";
-import { Card } from "@/components/ui";
+import { AppButton, Card } from "@/components/ui";
+import { useFarmerAccount } from "@/hooks/use-farmer-data";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 
@@ -21,6 +22,7 @@ const menu = [
 export function ProfileScreen() {
   const auth = useAppStore((state) => state.auth);
   const logout = useAppStore((state) => state.logout);
+  const account = useFarmerAccount();
 
   const handleLogout = async () => {
     await logout();
@@ -32,8 +34,8 @@ export function ProfileScreen() {
       <View style={styles.header}>
         <Illustration name="farmer" width={96} height={96} />
         <View style={styles.headerText}>
-          <Text style={styles.title}>{auth.name || "Smart Farmer"}</Text>
-          <Text style={styles.phone}>{auth.phone || "No phone saved"}</Text>
+          <Text style={styles.title}>{account.data?.name || auth.name || "Smart Farmer"}</Text>
+          <Text style={styles.phone}>{account.data?.phone || auth.phone || "No phone saved"}</Text>
           <Pressable style={styles.editButton}>
             <PenLine size={14} color="#FFFFFF" />
             <Text style={styles.editText}>Edit Profile</Text>
@@ -41,6 +43,12 @@ export function ProfileScreen() {
         </View>
       </View>
 
+      {account.isError && (
+        <Card>
+          <Text accessibilityRole="alert">Unable to refresh your profile.</Text>
+          <AppButton title="Retry profile" variant="secondary" onPress={() => account.refetch()} />
+        </Card>
+      )}
       <Card style={styles.menuCard}>
         {menu.map(({ label, Icon, path }) => (
           <Pressable key={label} style={styles.menuRow} onPress={() => path && router.push(path as never)}>

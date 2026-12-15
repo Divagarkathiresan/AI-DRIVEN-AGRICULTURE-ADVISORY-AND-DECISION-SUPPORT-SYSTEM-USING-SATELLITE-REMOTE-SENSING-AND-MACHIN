@@ -27,7 +27,6 @@ type AppState = {
   auth: AuthSession;
   addFarmDraft: FarmFormValues;
   predictionResult: CropPredictionResult | null;
-  farms: Farm[];
   selectedFarm: Farm | null;
   notifications: AppNotification[];
   initializeAuth: () => Promise<void>;
@@ -36,8 +35,6 @@ type AppState = {
   updateFarmDraft: (values: Partial<FarmFormValues>) => void;
   resetFarmDraft: (userId?: string) => void;
   setPredictionResult: (result: CropPredictionResult | null) => void;
-  addFarm: (farm: Farm) => void;
-  setFarms: (farms: Farm[]) => void;
   setSelectedFarm: (farm: Farm | null) => void;
   addHarvestNotification: (notification: Omit<AppNotification, "id" | "createdAt" | "read">) => void;
   markNotificationsRead: () => void;
@@ -56,7 +53,6 @@ export const useAppStore = create<AppState>()(
       auth: defaultAuth,
       addFarmDraft: initialDraft,
       predictionResult: null,
-      farms: [],
       selectedFarm: null,
       notifications: [],
       initializeAuth: async () => {
@@ -77,7 +73,7 @@ export const useAppStore = create<AppState>()(
       },
       logout: async () => {
         await clearAuthSession();
-        set({ auth: defaultAuth, predictionResult: null, farms: [], selectedFarm: null });
+        set({ auth: defaultAuth, predictionResult: null, selectedFarm: null });
       },
       updateFarmDraft: (values) =>
         set((state) => ({
@@ -100,11 +96,6 @@ export const useAppStore = create<AppState>()(
           },
         }),
       setPredictionResult: (result) => set({ predictionResult: result }),
-      addFarm: (farm) =>
-        set((state) => ({
-          farms: [farm, ...state.farms],
-        })),
-      setFarms: (farms) => set({ farms }),
       setSelectedFarm: (farm) => set({ selectedFarm: farm }),
       addHarvestNotification: (notification) =>
         set((state) => {
@@ -124,7 +115,6 @@ export const useAppStore = create<AppState>()(
       partialize: (state) => ({
         addFarmDraft: state.addFarmDraft,
         predictionResult: state.predictionResult,
-        farms: state.farms,
         selectedFarm: state.selectedFarm,
         notifications: state.notifications,
       }),

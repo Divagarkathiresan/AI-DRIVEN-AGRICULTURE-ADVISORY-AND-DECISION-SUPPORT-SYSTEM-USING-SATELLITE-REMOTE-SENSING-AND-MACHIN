@@ -1,23 +1,25 @@
-import React, { useCallback, useEffect, useRef } from "react";
+import React, { useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { router, useLocalSearchParams } from "expo-router";
 import { Controller, useForm } from "react-hook-form";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { z } from "zod";
 
 import { Illustration } from "@/components/illustrations";
 import { AppButton, Card, FieldInput } from "@/components/ui";
 import { useToast } from "@/components/toast";
-import { registerUser, sendOtpToPhone, verifyOtpWithBackend } from "@/services/api";
+import { sendOtpToPhone, verifyOtpWithBackend } from "@/services/api";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
+import type { AccountRole } from "@/types/domain";
 
 const phoneSchema = z.object({
+  role: z.enum(["farmer", "buyer"]),
   phone: z.string().regex(/^[0-9]{10}$/, "Enter a valid 10 digit phone number"),
 });
 
 const registerSchema = phoneSchema.extend({
-  name: z.string().min(2, "Enter your full name"),
+  name: z.string().trim().min(2, "Enter your full name").max(100),
 });
 
 const otpSchema = z.object({
@@ -30,7 +32,7 @@ type OtpForm = z.infer<typeof otpSchema>;
 
 function AuthShell({ children, title, subtitle, art = "login-farm" }: { children: React.ReactNode; title: string; subtitle: string; art?: "login-farm" | "otp-landscape" }) {
   return (
-    <View style={styles.background}>
+    <ScrollView style={styles.background} contentContainerStyle={styles.authPage} keyboardShouldPersistTaps="handled">
       <View style={styles.shell}>
         <Text style={styles.brand}>Smart Agriculture AI</Text>
         <Card style={styles.authCard}>
@@ -42,21 +44,47 @@ function AuthShell({ children, title, subtitle, art = "login-farm" }: { children
       <View style={styles.bottomArt}>
         <Illustration name={art} height={210} />
       </View>
+    </ScrollView>
+  );
+}
+
+function RolePicker({ value, onChange }: { value: AccountRole; onChange: (role: AccountRole) => void }) {
+  return (
+    <View style={styles.rolePicker} accessibilityRole="radiogroup">
+      {(["farmer", "buyer"] as const).map((role) => (
+        <Pressable
+          key={role}
+          accessibilityRole="radio"
+          accessibilityState={{ checked: value === role }}
+          style={[styles.roleOption, value === role && styles.selectedRole]}
+          onPress={() => onChange(role)}
+        >
+          <Text style={styles.roleLabel}>{role === "farmer" ? "Farmer" : "Buyer"}</Text>
+        </Pressable>
+      ))}
     </View>
   );
 }
 
 export function LoginScreen() {
   const toast = useToast();
+  const setAuthenticated = useAppStore((state) => state.setAuthenticated);
   const { control, handleSubmit, formState } = useForm<PhoneForm>({
     resolver: zodResolver(phoneSchema),
-    defaultValues: { phone: "" },
+    defaultValues: { phone: "", role: "farmer" },
   });
 
-  const onSubmit = async ({ phone }: PhoneForm) => {
+  const onSubmit = async ({ phone, role }: PhoneForm) => {
     try {
-      await sendOtpToPhone({ phone: `+91${phone}` });
-      router.push({ pathname: "/otp" as never, params: { phone: `+91${phone}` } });
+      const phoneNumber = `+91${phone}`;
+      const { test_otp } = await sendOtpToPhone({ phone: phoneNumber, role });
+      if (test_otp) {
+        const session = await verifyOtpWithBackend({ phone: phoneNumber, otp: test_otp });
+        await setAuthenticated(session);
+        router.replace(session.role === "buyer" ? "/buyer-portal" : "/homepage");
+        return;
+      }
+      router.push({ pathname: "/otp", params: { phone: phoneNumber, role } });
     } catch (error: any) {
       toast.show(error.message || "Unable to send OTP.", "error");
     }
@@ -64,6 +92,9 @@ export function LoginScreen() {
 
   return (
     <AuthShell title="Welcome Back! 👋" subtitle="Enter your mobile number to continue">
+      <Controller control={control} name="role" render={({ field }) => (
+        <RolePicker value={field.value} onChange={field.onChange} />
+      )} />
       <Controller
         control={control}
         name="phone"
@@ -90,15 +121,15 @@ export function RegisterScreen() {
   const toast = useToast();
   const { control, handleSubmit, formState } = useForm<RegisterForm>({
     resolver: zodResolver(registerSchema),
-    defaultValues: { name: "", phone: "" },
+    defaultValues: { name: "", phone: "", role: "farmer" },
   });
 
   const onSubmit = async (values: RegisterForm) => {
     try {
       const phone = `+91${values.phone}`;
-      await sendOtpToPhone({ phone });
+      await sendOtpToPhone({ phone, role: values.role, name: values.name });
       toast.show("OTP sent. Verify your phone to create your account.", "success");
-      router.push({ pathname: "/otp" as never, params: { phone, name: values.name } });
+      router.push({ pathname: "/otp" as never, params: { phone, name: values.name, role: values.role } });
     } catch (error: any) {
       toast.show(error.message || "Unable to register.", "error");
     }
@@ -106,6 +137,9 @@ export function RegisterScreen() {
 
   return (
     <AuthShell title="Create Account" subtitle="Register with OTP authentication">
+      <Controller control={control} name="role" render={({ field }) => (
+        <RolePicker value={field.value} onChange={field.onChange} />
+      )} />
       <Controller
         control={control}
         name="name"
@@ -135,53 +169,43 @@ export function RegisterScreen() {
 }
 
 export function OtpScreen() {
-  const { phone, name } = useLocalSearchParams<{ phone?: string; name?: string }>();
+  const { phone, name, role } = useLocalSearchParams<{ phone?: string; name?: string; role?: AccountRole }>();
   const toast = useToast();
-  const hasAutoSubmitted = React.useRef(false);
   const otpInputRef = useRef<TextInput>(null);
   const setAuthenticated = useAppStore((state) => state.setAuthenticated);
-  const { control, handleSubmit, formState, setValue } = useForm<OtpForm>({
+  const [resending, setResending] = useState(false);
+  const { control, handleSubmit, formState, reset } = useForm<OtpForm>({
     resolver: zodResolver(otpSchema),
     defaultValues: { otp: "" },
   });
 
-  const phoneNumber = Array.isArray(phone) ? phone[0] : phone;
-  const displayName = Array.isArray(name) ? name[0] : name;
+  const phoneNumber = typeof phone === "string" ? phone : "";
+  const selectedRole = role === "buyer" ? "buyer" : "farmer";
 
-  const normalizedPhone = (phoneNumber || "").replace(/^\+91/, "");
-
-  const onSubmit = useCallback(async ({ otp }: OtpForm) => {
-    if (!phoneNumber) {
-      toast.show("Phone number is missing.", "error");
-      return;
-    }
+  const onSubmit = async ({ otp }: OtpForm) => {
+    if (!phoneNumber || resending) return;
     try {
       const login = await verifyOtpWithBackend({ phone: phoneNumber, otp });
-      if (!login.accessToken || !login.userId) {
-        throw new Error("Login succeeded but no access token was returned.");
-      }
-      await setAuthenticated({
-        phone: phoneNumber,
-        userId: login.userId,
-        name: displayName,
-        accessToken: login.accessToken,
-      });
-      if (displayName) {
-        await registerUser({ uid: login.userId, name: displayName, phone: phoneNumber });
-      }
-      router.replace("/homepage" as never);
-    } catch (error: any) {
-      toast.show(error.message || "OTP verification failed.", "error");
+      await setAuthenticated(login);
+      router.replace(login.role === "buyer" ? "/buyer-portal" : "/homepage");
+    } catch (error) {
+      toast.show(error instanceof Error ? error.message : "OTP verification failed.", "error");
     }
-  }, [displayName, phoneNumber, setAuthenticated, toast]);
+  };
 
-  useEffect(() => {
-    if (normalizedPhone === "1234567890" && !hasAutoSubmitted.current) {
-      hasAutoSubmitted.current = true;
-      setValue("otp", "123456");
-      handleSubmit(onSubmit)();
+  const resend = async () => {
+    if (!phoneNumber || formState.isSubmitting) return;
+    setResending(true);
+    try {
+      await sendOtpToPhone({ phone: phoneNumber, role: selectedRole, name });
+      reset();
+      toast.show("A new code has been sent.", "success");
+    } catch (error) {
+      toast.show(error instanceof Error ? error.message : "Unable to resend OTP.", "error");
+    } finally {
+      setResending(false);
     }
-  }, [normalizedPhone, setValue, handleSubmit, onSubmit]);
+  };
 
   return (
     <AuthShell title="Verify OTP" subtitle={`Enter the 6 digit code sent to ${phoneNumber || "your phone"}`} art="otp-landscape">
@@ -213,9 +237,8 @@ export function OtpScreen() {
           </>
         )}
       />
-      <Text style={styles.resend}>Resend OTP in 00:30</Text>
       <AppButton title="Verify & Continue" loading={formState.isSubmitting} onPress={handleSubmit(onSubmit)} />
-      <Text style={styles.securityText}>Your data is safe with us</Text>
+      <AppButton title="Resend OTP" variant="ghost" loading={resending} onPress={resend} />
       <AppButton title="Back" variant="ghost" onPress={() => router.back()} />
     </AuthShell>
   );
@@ -224,6 +247,12 @@ export function OtpScreen() {
 const styles = StyleSheet.create({
   background: {
     flex: 1,
+  },
+  authPage: {
+    flexGrow: 1,
+    width: "100%",
+    maxWidth: 540,
+    alignSelf: "center",
   },
   shell: {
     flex: 1,
@@ -275,7 +304,8 @@ const styles = StyleSheet.create({
     position: "relative",
   },
   otpBox: {
-    width: 44,
+    flex: 1,
+    maxWidth: 52,
     height: 52,
     borderRadius: 16,
     borderWidth: 1,
@@ -303,9 +333,11 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
   },
-  resend: {
-    color: palette.primary,
-    textAlign: "center",
-    fontWeight: "800",
+  rolePicker: { flexDirection: "row", gap: 8 },
+  roleOption: {
+    flex: 1, alignItems: "center", padding: 12, borderRadius: 18,
+    borderWidth: 1, borderColor: palette.border,
   },
+  selectedRole: { backgroundColor: palette.lightGreen, borderColor: palette.primary },
+  roleLabel: { color: palette.primary, fontWeight: "800" },
 });

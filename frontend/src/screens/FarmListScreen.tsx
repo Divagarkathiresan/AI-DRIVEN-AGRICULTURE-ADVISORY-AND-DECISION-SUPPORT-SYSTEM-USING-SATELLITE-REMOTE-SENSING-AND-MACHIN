@@ -1,13 +1,12 @@
-import React, { useEffect } from "react";
+import React from "react";
 import { FlashList } from "@shopify/flash-list";
-import { useQuery } from "@tanstack/react-query";
 import { MapPin, Plus, RotateCcw, Sprout } from "lucide-react-native";
 import { router } from "expo-router";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 
 import { AppScreen } from "@/components/screen";
 import { AgricultureIllustration, AnimatedCard, AppButton, Card, SectionHeader } from "@/components/ui";
-import { fetchFarms } from "@/services/api";
+import { useFarmerFarms } from "@/hooks/use-farmer-data";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 import type { Farm } from "@/types/domain";
@@ -15,16 +14,8 @@ import type { Farm } from "@/types/domain";
 const EMPTY_FARMS: Farm[] = [];
 
 export function FarmListScreen() {
-  const setFarms = useAppStore((state) => state.setFarms);
   const setSelectedFarm = useAppStore((state) => state.setSelectedFarm);
-  const { data = EMPTY_FARMS, error, isLoading, isRefetching, refetch } = useQuery({
-    queryKey: ["farms"],
-    queryFn: fetchFarms,
-  });
-
-  useEffect(() => {
-    setFarms(data);
-  }, [data, setFarms]);
+  const { data = EMPTY_FARMS, error, isLoading, isRefetching, refetch } = useFarmerFarms();
 
   const openFarm = (farm: Farm) => {
     const farmId = farm._id || farm.id;

@@ -58,8 +58,11 @@ export type CropPredictionResult = {
   reasons?: string[];
 };
 
+export type AccountRole = "farmer" | "buyer";
+
 export type AuthSession = {
   isAuthenticated: boolean;
+  role?: AccountRole;
   phone: string;
   name?: string;
   userId: string;

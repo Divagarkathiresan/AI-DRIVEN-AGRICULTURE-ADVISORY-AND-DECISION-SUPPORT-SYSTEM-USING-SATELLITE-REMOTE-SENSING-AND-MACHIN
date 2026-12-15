@@ -1,15 +1,9 @@
-import type { CropPredictionInput, CropPredictionResult, Farm, FarmFormValues, IrrigationReport } from "@/types/domain";
+import type { AccountRole, CropPredictionInput, CropPredictionResult, Farm, FarmFormValues, IrrigationReport } from "@/types/domain";
 
 import { create } from "axios";
 import { Platform } from "react-native";
 
 import { apiClient, getApiBaseUrl } from "./client";
-
-export type RegisterPayload = {
-  uid?: string;
-  name: string;
-  phone: string;
-};
 
 export type MarketPredictionPayload = {
   crop: string;
@@ -52,29 +46,19 @@ export type CarbonCreditResult = {
   carbon_status: string;
 };
 
-export const registerUser = async (payload: RegisterPayload) => {
-  const uid = payload.uid || payload.phone;
-  const { data } = await apiClient.post("/register", { ...payload, uid });
-  return { success: true, message: data?.message || "User registered successfully" };
+export const sendOtpToPhone = async (payload: { phone: string; role: AccountRole; name?: string }) => {
+  const { data } = await apiClient.post<{ test_otp?: string }>("/auth/send-otp", payload);
+  return data;
 };
 
-export const sendOtpToPhone = async (payload: { phone: string }) => {
-  const normalizedPhone = payload.phone.replace(/^\+91/, "+91");
-  if (normalizedPhone === "+911234567890") {
-    return verifyOtpWithBackend({ phone: normalizedPhone, otp: "123456" });
-  }
-  const { data } = await apiClient.post("/auth/send-otp", payload);
-  return { success: true, message: data?.message || "OTP sent successfully" };
-};
+type AccountIdentity = { userId: string; phone: string; name: string; role: AccountRole };
+
+export const fetchCurrentAccount = async () =>
+  (await apiClient.get<AccountIdentity>("/auth/me")).data;
 
 export const verifyOtpWithBackend = async (payload: { phone: string; otp: string }) => {
-  const { data } = await apiClient.post("/auth/verify-otp", payload);
-  return {
-    success: Boolean(data?.success ?? true),
-    message: data?.message || "OTP verified successfully",
-    userId: data?.userId as string,
-    accessToken: data?.access_token as string,
-  };
+  const { data } = await apiClient.post<AccountIdentity & { access_token: string }>("/auth/verify-otp", payload);
+  return { userId: data.userId, accessToken: data.access_token, phone: data.phone, name: data.name, role: data.role };
 };
 
 export const predictCrop = async (payload: CropPredictionInput): Promise<CropPredictionResult> => {

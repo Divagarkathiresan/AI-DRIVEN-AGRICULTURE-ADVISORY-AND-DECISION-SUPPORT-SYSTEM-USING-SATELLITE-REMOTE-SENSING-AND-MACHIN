@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { router } from "expo-router";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from "react-native";
 import { z } from "zod";
@@ -10,6 +10,7 @@ import { FarmMap } from "@/components/farm-map";
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, FieldInput, SectionHeader } from "@/components/ui";
 import { useToast } from "@/components/toast";
+import { farmerFarmsKey } from "@/hooks/use-farmer-data";
 import { createFarm } from "@/services/api";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
@@ -50,7 +51,7 @@ export function AddFarmScreen() {
   const prediction = useAppStore((state) => state.predictionResult);
   const updateDraft = useAppStore((state) => state.updateFarmDraft);
   const resetDraft = useAppStore((state) => state.resetFarmDraft);
-  const addFarm = useAppStore((state) => state.addFarm);
+  const queryClient = useQueryClient();
   const [locationDenied, setLocationDenied] = useState(false);
   const [success, setSuccess] = useState(false);
 
@@ -178,8 +179,8 @@ export function AddFarmScreen() {
 
   const mutation = useMutation({
     mutationFn: createFarm,
-    onSuccess: (farm) => {
-      addFarm(farm);
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: farmerFarmsKey(auth.userId) });
       setSuccess(true);
       toast.show("Farm saved successfully.", "success");
       resetDraft(auth.userId || auth.phone);

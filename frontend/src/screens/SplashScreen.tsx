@@ -16,19 +16,14 @@ const slides = [
 ];
 
 export function SplashScreen() {
-  const initializeAuth = useAppStore((state) => state.initializeAuth);
   const auth = useAppStore((state) => state.auth);
   const [index, setIndex] = useState(0);
   const slide = slides[index];
   const isLast = index === slides.length - 1;
 
   useEffect(() => {
-    initializeAuth().catch(() => undefined);
-  }, [initializeAuth]);
-
-  useEffect(() => {
-    if (auth.isAuthenticated) router.replace("/homepage" as never);
-  }, [auth.isAuthenticated]);
+    if (auth.isAuthenticated) router.replace(auth.role === "buyer" ? "/buyer-portal" : "/homepage");
+  }, [auth.isAuthenticated, auth.role]);
 
   const goNext = () => {
     if (isLast) router.replace("/login" as never);

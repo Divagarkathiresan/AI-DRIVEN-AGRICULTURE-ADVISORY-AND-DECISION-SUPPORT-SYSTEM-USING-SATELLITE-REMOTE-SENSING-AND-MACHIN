@@ -76,10 +76,11 @@ def is_local_test_account(account: dict, role: str) -> bool:
         return False
     if account.get("local_test"):
         return True
-    return (
-        account.get("phone") == "+911234567890" and role == "farmer"
-        and str(account["_id"]) == os.getenv("LOCAL_TEST_FARMER_USER_ID")
-    )
+    # A development database may already contain the demo phone number.  The
+    # local-login guard has already limited this path to loopback requests, so
+    # reuse that matching account rather than rejecting the demo login.
+    test_account = LOCAL_TEST_ACCOUNTS.get(account.get("phone"))
+    return test_account is not None and test_account[0] == role
 
 
 def store_challenge(data: SendOTP, otp: str, *, test_account_id: ObjectId | None = None):

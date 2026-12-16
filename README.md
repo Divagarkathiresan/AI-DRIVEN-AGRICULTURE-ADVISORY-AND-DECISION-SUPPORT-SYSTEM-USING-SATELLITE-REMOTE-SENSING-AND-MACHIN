@@ -65,7 +65,7 @@ Open the Expo web app on `localhost` or `127.0.0.1`. On **Login**, select the ro
 
 You can also set `ENABLE_LOCAL_TEST_LOGIN=1` in `backend/.env.local`, then restart the backend. Git ignores this file. These accounts work without a Fast2SMS key or a frontend flag. Keep the option disabled on deployed servers.
 
-The backend creates each test account in MongoDB’s `users` collection with the selected role. To reuse the existing farmer test account and its farms, set `LOCAL_TEST_FARMER_USER_ID` in `backend/.env.local` to that account's `users._id` and start the backend against the database that contains the record. An OTP document ID cannot identify the farmer. If an unrelated account uses a test number, use a separate development database. To test orders and stock updates, use a local MongoDB replica set or MongoDB Atlas.
+The backend creates each test account in MongoDB’s `users` collection with the selected role. If a role-matching local account already uses one of the test numbers, local test login reuses it and preserves its farms and profile. This applies only while loopback-only local test login is enabled. To test orders and stock updates, use a local MongoDB replica set or MongoDB Atlas.
 
 If your development launcher exports a different MongoDB URI or database name, set `LOCAL_USE_ENV_DATABASE=1` in `backend/.env.local` to use the MongoDB settings in `backend/.env`.
 
@@ -140,3 +140,15 @@ npx expo export --platform web
 | Frontend TypeScript and Expo web export | **Both passed.** |
 
 For a UI smoke test, sign in as a farmer and publish a listing with a real crop image. In a separate browser session, register a buyer with a different verified phone, filter for the crop, and place an order. Accept, process, and complete it as the farmer, then check both histories. Cancel a second order while pending and verify stock returns to the listing. Orders track fulfillment and have no payment processing.
+
+
+
+
+cd frontend
+npm start
+
+cd backend
+ENABLE_LOCAL_TEST_LOGIN=1 python3 run.py
+
+cd disease_detection_ai
+source disease_detection_ai/bin/activate

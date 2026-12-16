@@ -1,16 +1,16 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { router, usePathname } from "expo-router";
-import { Home, Leaf, MessageCircle, Plus, Store } from "lucide-react-native";
+import { Home, Leaf, MessageCircle, Package, Store } from "lucide-react-native";
 
 import { palette, shadow } from "@/theme/agriculture";
 
 const tabs = [
   { label: "Home", path: "/homepage", Icon: Home },
   { label: "Advisory", path: "/predict-crop", Icon: MessageCircle },
-  { label: "", path: "/add-farm", Icon: Plus, center: true },
   { label: "Farms", path: "/farms", Icon: Store },
   { label: "Disease", path: "/disease-prediction", Icon: Leaf },
+  { label: "Listings", path: "/supply-chain", Icon: Package },
 ];
 
 export function BottomNav() {
@@ -18,18 +18,9 @@ export function BottomNav() {
 
   return (
     <View style={styles.nav}>
-      {tabs.map(({ label, path, Icon, center }) => {
+      {tabs.map(({ label, path, Icon }) => {
         const active = pathname === path || (path === "/farms" && pathname === "/add-farm");
         const iconColor = active ? palette.primary : palette.caption;
-        if (center) {
-          return (
-            <Pressable key={path} style={styles.centerItem} onPress={() => router.replace(path as never)} accessibilityLabel="Add farm">
-              <View style={styles.plusButton}>
-                <Icon size={27} color="#FFFFFF" strokeWidth={2.8} />
-              </View>
-            </Pressable>
-          );
-        }
         return (
           <Pressable key={path} style={styles.item} onPress={() => router.replace(path as never)}>
             <View style={[styles.iconBadge, active && styles.activeIconBadge]}>
@@ -63,7 +54,8 @@ const styles = StyleSheet.create({
     ...shadow,
   },
   item: {
-    width: 62,
+    flex: 1,
+    minWidth: 0,
     minHeight: 54,
     alignItems: "center",
     justifyContent: "center",
@@ -73,21 +65,6 @@ const styles = StyleSheet.create({
     color: palette.caption,
     fontSize: 10,
     fontWeight: "700",
-  },
-  centerItem: {
-    width: 66,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  plusButton: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    backgroundColor: palette.primary,
-    alignItems: "center",
-    justifyContent: "center",
-    marginTop: -24,
-    ...shadow,
   },
   iconBadge: {
     width: 30,

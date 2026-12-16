@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { Image, Text, View } from "react-native";
+import { useMemo, useState } from "react";
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, ChevronDown } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, FieldInput, SectionHeader } from "@/components/ui";
@@ -12,14 +13,23 @@ import {
 } from "@/components/supply-chain/shared";
 import { createListing, getListings, removeListing, updateListing, type Listing, type ListingFields } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
+import { useFarmerFarms } from "@/hooks/use-farmer-data";
+import { palette } from "@/theme/agriculture";
 
 type FarmerTab = "listings" | "orders" | "history";
 const farmerTabs: { value: FarmerTab; label: string }[] = [
   { value: "listings", label: "Listings" }, { value: "orders", label: "Incoming orders" }, { value: "history", label: "Sales history" },
 ];
 const textFields = [
-  ["crop_name", "Crop name"], ["variety", "Variety"], ["description", "Description"], ["quality", "Quality"],
+  ["crop_name", "Farm yield"], ["variety", "Variety"], ["description", "Description"], ["quality", "Quality"],
   ["unit", "Unit (e.g. kg)"], ["location", "Location"],
+] as const;
+const listingFields = [
+  ["variety", "Variety"], ["description", "Description"], ["unit", "Unit (e.g. kg)"], ["location", "Location"],
+] as const;
+const qualityOptions = [
+  { value: "Good", label: "Good" },
+  { value: "Better", label: "Better" },
 ] as const;
 const emptyListing = {
   crop_name: "", variety: "", description: "", quality: "", unit: "", location: "", quantity: 0, price: 0, available: true,
@@ -30,7 +40,7 @@ export function SupplyChainScreen() {
   return (
     <AppScreen withNav>
       <AppButton title="Farmer dashboard" variant="ghost" onPress={() => router.replace("/homepage")} />
-      <SectionHeader title="Supply Chain Management" />
+      <SectionHeader title="Crop listings" caption="Create listings, manage availability, and follow incoming orders." />
       <ChoiceRow value={tab} onChange={setTab} options={farmerTabs} />
       {tab === "listings" ? <FarmerListings /> : <OrderList key={tab} farmer history={tab === "history"} />}
     </AppScreen>
@@ -107,6 +117,16 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
   const userId = useAppStore((state) => state.auth.userId);
   const queryClient = useQueryClient();
   const toast = useToast();
+  const farms = useFarmerFarms();
+  const yieldOptions = useMemo(() => {
+    const options = (farms.data ?? [])
+      .filter((farm) => Boolean(farm.crop_name?.trim()))
+      .map((farm) => ({ value: farm.crop_name.trim(), label: `${farm.crop_name.trim()} · ${farm.farm_name || "Farm yield"}` }));
+    if (fields.crop_name && !options.some((option) => option.value === fields.crop_name)) {
+      options.unshift({ value: fields.crop_name, label: fields.crop_name });
+    }
+    return options.filter((option, index, all) => all.findIndex((item) => item.value === option.value) === index);
+  }, [farms.data, fields.crop_name]);
   const save = useMutation({
     mutationFn: ({ values, photo }: { values: ListingFields; photo?: string }) =>
       listing ? updateListing(listing.id, { ...values, image: photo, version: listing.version })
@@ -152,8 +172,19 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
 
   return (
     <Card style={supplyStyles.card}>
-      <SectionHeader title={listing ? "Edit listing" : "Create listing"} />
-      {textFields.map(([field, label]) => (
+      <SectionHeader title={listing ? "Edit farm-yield listing" : "Sell a farm yield"} caption="List produce harvested from one of your saved farms." />
+      <DropdownField
+        label="Farm yield"
+        value={fields.crop_name}
+        placeholder={farms.isPending ? "Loading your farms…" : "Choose a crop from your farms"}
+        options={yieldOptions}
+        disabled={farms.isPending || yieldOptions.length === 0}
+        onChange={(crop_name) => setFields({ ...fields, crop_name })}
+      />
+      {!farms.isPending && yieldOptions.length === 0 && !listing && <Text style={styles.helperText}>Add a farm with a crop first, then return here to list its yield.</Text>}
+      <DropdownField label="Quality" value={fields.quality} placeholder="Choose quality" options={qualityOptions}
+        onChange={(quality) => setFields({ ...fields, quality })} />
+      {listingFields.map(([field, label]) => (
         <FieldInput key={field} label={label} accessibilityLabel={label} value={fields[field]} multiline={field === "description"}
           maxLength={field === "description" ? 2000 : 120} onChangeText={(value) => setFields({ ...fields, [field]: value })} />
       ))}
@@ -169,3 +200,44 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
     </Card>
   );
 }
+
+function DropdownField({ label, value, placeholder, options, onChange, disabled = false }: {
+  label: string; value: string; placeholder: string; options: readonly { value: string; label: string }[];
+  onChange: (value: string) => void; disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = options.find((option) => option.value === value);
+  return (
+    <View style={styles.dropdownWrap}>
+      <Text style={styles.dropdownLabel}>{label}</Text>
+      <Pressable disabled={disabled} onPress={() => setOpen((current) => !current)} style={[styles.dropdownButton, disabled && styles.dropdownDisabled]}>
+        <Text style={[styles.dropdownValue, !selected && styles.dropdownPlaceholder]} numberOfLines={1}>{selected?.label || placeholder}</Text>
+        <ChevronDown size={19} color={palette.primary} />
+      </Pressable>
+      {open && !disabled && <View style={styles.dropdownMenu}>
+        {options.map((option) => {
+          const active = option.value === value;
+          return <Pressable key={option.value} style={[styles.dropdownOption, active && styles.dropdownOptionActive]} onPress={() => { onChange(option.value); setOpen(false); }}>
+            <Text style={[styles.dropdownOptionText, active && styles.dropdownOptionTextActive]}>{option.label}</Text>
+            {active && <Check size={17} color={palette.primary} />}
+          </Pressable>;
+        })}
+      </View>}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  helperText: { color: palette.muted, fontSize: 12, lineHeight: 18, marginTop: -4 },
+  dropdownWrap: { gap: 7 },
+  dropdownLabel: { color: palette.text, fontWeight: "700", fontSize: 14 },
+  dropdownButton: { minHeight: 54, borderWidth: 1, borderColor: palette.border, borderRadius: 20, backgroundColor: "#FFFFFF", paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
+  dropdownDisabled: { backgroundColor: "#F4F6F2", opacity: 0.72 },
+  dropdownValue: { flex: 1, color: palette.text, fontSize: 15, fontWeight: "600" },
+  dropdownPlaceholder: { color: "#8C9685", fontWeight: "400" },
+  dropdownMenu: { borderWidth: 1, borderColor: "#D8ECD6", borderRadius: 18, backgroundColor: "#FFFFFF", overflow: "hidden" },
+  dropdownOption: { minHeight: 48, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  dropdownOptionActive: { backgroundColor: palette.lightGreen },
+  dropdownOptionText: { color: palette.text, fontSize: 14, fontWeight: "600" },
+  dropdownOptionTextActive: { color: palette.primaryDark, fontWeight: "800" },
+});

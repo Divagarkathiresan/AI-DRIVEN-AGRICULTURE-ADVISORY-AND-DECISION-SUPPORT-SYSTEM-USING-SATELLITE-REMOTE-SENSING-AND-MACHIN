@@ -1,7 +1,7 @@
 import React, { useEffect } from "react";
 import { router } from "expo-router";
 import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { CloudSun, Leaf, Package, MessageCircle, Sprout, Store, TestTube2, UserRound } from "lucide-react-native";
+import { CloudSun, Leaf, Package, MessageCircle, Plus, Store, TestTube2, UserRound } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, SectionHeader } from "@/components/ui";
@@ -61,16 +61,14 @@ export function HomeScreen() {
         </View>
       </Card>
 
-      <SectionHeader title="Quick Actions" />
+      <SectionHeader title="Farm workspace" caption="Everything you need for today, in one place." />
       <View style={styles.quickGrid}>
-        <QuickAction title="Crop Recommendation" icon={<Sprout size={22} color={palette.primary} />} onPress={() => router.push("/predict-crop" as never)} />
         <QuickAction title="AI Advisory" icon={<MessageCircle size={22} color={palette.primary} />} onPress={() => router.push("/predict-crop" as never)} />
-        <QuickAction title="Farms" icon={<Store size={22} color={palette.primary} />} onPress={() => router.push("/farms" as never)} />
+        <QuickAction title="My Farms" icon={<Store size={22} color={palette.primary} />} onPress={() => router.push("/farms" as never)} />
+        <QuickAction title="Add a Farm" icon={<Plus size={22} color={palette.primary} />} onPress={() => router.push("/add-farm" as never)} />
         <QuickAction title="Disease Prediction" icon={<Leaf size={22} color={palette.primary} />} onPress={() => router.push("/disease-prediction" as never)} />
+        <QuickAction title="Crop Listings" icon={<Package size={22} color={palette.primary} />} onPress={() => router.push("/supply-chain" as never)} />
       </View>
-
-      <SectionHeader title="Supply Chain Management" />
-      <QuickAction title="Manage listings and orders" icon={<Package size={22} color={palette.primary} />} onPress={() => router.push("/supply-chain")} />
 
       <SectionHeader title="Farm Overview" />
       {farms.isPending ? (

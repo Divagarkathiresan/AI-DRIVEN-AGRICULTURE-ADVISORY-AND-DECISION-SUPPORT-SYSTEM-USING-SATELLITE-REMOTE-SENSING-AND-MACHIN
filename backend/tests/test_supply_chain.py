@@ -138,7 +138,9 @@ def test_local_login_preserves_existing_account(api, monkeypatch):
     monkeypatch.setenv("ENABLE_LOCAL_TEST_LOGIN", "1")
     phone = "+911234567890"
     legacy = connection.users_collection.insert_one({"uid": "legacy", "phone": phone, "name": "Original Farmer"})
-    assert_status(api.post("/auth/send-otp", json={"phone": phone, "role": "farmer"}), 409)
+    assert_status(api.post("/auth/send-otp", json={"phone": phone, "role": "farmer"}), 200)
+    session, _ = verify(api, phone)
+    assert session["userId"] == str(legacy.inserted_id)
     original = connection.users_collection.find_one({"_id": legacy.inserted_id})
     assert original["name"] == "Original Farmer"
     assert "local_test" not in original

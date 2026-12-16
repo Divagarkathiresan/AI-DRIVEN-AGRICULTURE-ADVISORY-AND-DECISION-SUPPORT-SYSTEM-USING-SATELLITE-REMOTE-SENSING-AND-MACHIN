@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
-import { Image, Text, View } from "react-native";
-import { router } from "expo-router";
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { router, useLocalSearchParams } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowUpRight, BadgeCheck, CircleUserRound, ClipboardList, MapPin, Phone, Search, ShieldCheck, ShoppingBasket, SlidersHorizontal, Sparkles, Store, Tag } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { useToast } from "@/components/toast";
@@ -13,22 +14,21 @@ import {
   browseListings, getBuyerProfile, getListingDetail, placeOrder, updateBuyerProfile, type Filters, type Profile,
 } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
+import { palette } from "@/theme/agriculture";
 
-type BuyerTab = "market" | "orders" | "history" | "profile";
-const buyerTabs: { value: BuyerTab; label: string }[] = [
-  { value: "market", label: "Marketplace" }, { value: "orders", label: "My orders" },
-  { value: "history", label: "History" }, { value: "profile", label: "Profile" },
-];
+type BuyerTab = "home" | "market" | "orders" | "history" | "profile";
 const initialFilters: Filters = { crop: "", quality: "", location: "", min_price: "", max_price: "", sort: "newest", direction: "desc" };
-const filterFields = [
-  ["crop", "Crop or variety"], ["quality", "Quality"], ["location", "Location"],
-  ["min_price", "Minimum price (INR)"], ["max_price", "Maximum price (INR)"],
-] as const;
 
 export function BuyerPortalScreen() {
-  const [tab, setTab] = useState<BuyerTab>("market");
+  const { tab: tabParam } = useLocalSearchParams<{ tab?: string }>();
+  const tab: BuyerTab = typeof tabParam === "string" && ["home", "market", "orders", "history", "profile"].includes(tabParam)
+    ? tabParam as BuyerTab
+    : "home";
   const logout = useAppStore((state) => state.logout);
   const toast = useToast();
+  const selectTab = (nextTab: BuyerTab) => {
+    router.replace(`/buyer-portal?tab=${nextTab}` as never);
+  };
   const onLogout = async () => {
     try {
       await logout();
@@ -39,14 +39,81 @@ export function BuyerPortalScreen() {
   };
 
   return (
-    <AppScreen>
-      <SectionHeader title="Buyer Portal" />
-      <ChoiceRow value={tab} onChange={setTab} options={buyerTabs} />
-      {tab === "market" && <Marketplace onOrder={() => setTab("orders")} />}
-      {(tab === "orders" || tab === "history") && <OrderList key={tab} farmer={false} history={tab === "history"} />}
+    <AppScreen navigation="buyer">
+      {tab === "home" && <BuyerHome onExplore={() => selectTab("market")} onOrders={() => selectTab("orders")} />}
+      {tab === "market" && <Marketplace onOrder={() => selectTab("orders")} />}
+      {tab === "orders" && <BuyerOrders />}
+      {tab === "history" && <OrderList farmer={false} history />}
       {tab === "profile" && <BuyerProfile onLogout={onLogout} />}
     </AppScreen>
   );
+}
+
+function BuyerOrders() {
+  const [orderView, setOrderView] = useState<"active" | "completed">("active");
+  const completed = orderView === "completed";
+  return (
+    <>
+      <View style={styles.ordersHeading}>
+        <Text style={styles.marketHeading}>My orders</Text>
+        <Text style={styles.marketCaption}>Follow every purchase from confirmation to delivery.</Text>
+      </View>
+      <Card style={styles.ordersSwitcher}>
+        <View style={styles.ordersSwitcherHeader}>
+          <View style={styles.ordersIcon}><ClipboardList size={19} color={palette.primary} /></View>
+          <View><Text style={styles.ordersTitle}>Order centre</Text><Text style={styles.ordersSubtitle}>Select a list to view your purchases.</Text></View>
+        </View>
+        <ChoiceRow value={orderView} onChange={setOrderView} options={[{ value: "active", label: "Active orders" }, { value: "completed", label: "Completed orders" }]} />
+      </Card>
+      <OrderList key={orderView} farmer={false} history={completed} />
+    </>
+  );
+}
+
+function BuyerHome({ onExplore, onOrders }: { onExplore: () => void; onOrders: () => void }) {
+  return (
+    <>
+      <View style={styles.homeHeader}>
+        <View style={styles.brandRow}>
+          <View style={styles.brandIcon}><ShoppingBasket size={21} color="#FFFFFF" /></View>
+          <Text style={styles.brandName}>AgriMarket</Text>
+        </View>
+        <View style={styles.verified}><BadgeCheck size={15} color={palette.primary} /><Text style={styles.verifiedText}>Verified trade</Text></View>
+      </View>
+
+      <Card style={styles.heroCard}>
+        <View style={styles.heroAccent}><Sparkles size={18} color="#FFFFFF" /></View>
+        <Text style={styles.heroEyebrow}>FRESH FROM THE FARM</Text>
+        <Text style={styles.heroTitle}>Source better produce, closer to home.</Text>
+        <Text style={styles.heroText}>Compare verified crop listings and buy directly from growers.</Text>
+        <AppButton title="Explore marketplace" variant="secondary" icon={<Search size={18} color={palette.primary} />} onPress={onExplore} style={styles.heroButton} />
+      </Card>
+
+      <SectionHeader title="Your buying desk" caption="Quick paths for every part of your purchase." />
+      <View style={styles.actionGrid}>
+        <BuyerAction title="Browse crops" body="Find seasonal produce" icon={<Store size={21} color={palette.primary} />} onPress={onExplore} />
+        <BuyerAction title="My orders" body="Track active purchases" icon={<ClipboardList size={21} color={palette.primary} />} onPress={onOrders} />
+      </View>
+
+      <Card style={styles.trustCard}>
+        <View style={styles.trustIcon}><MapPin size={20} color={palette.primary} /></View>
+        <View style={styles.trustCopy}>
+          <Text style={styles.trustTitle}>Buy with confidence</Text>
+          <Text style={styles.trustText}>See quality, location, quantity, and price before you place an order.</Text>
+        </View>
+        <ArrowUpRight size={20} color={palette.primary} />
+      </Card>
+    </>
+  );
+}
+
+function BuyerAction({ title, body, icon, onPress }: { title: string; body: string; icon: React.ReactNode; onPress: () => void }) {
+  return <Pressable onPress={onPress} style={styles.actionCard}>
+    <View style={styles.actionIcon}>{icon}</View>
+    <Text style={styles.actionTitle}>{title}</Text>
+    <Text style={styles.actionText}>{body}</Text>
+    <View style={styles.actionArrow}><ArrowUpRight size={17} color={palette.primary} /></View>
+  </Pressable>;
 }
 
 function Marketplace({ onOrder }: { onOrder: () => void }) {
@@ -76,31 +143,40 @@ function Marketplace({ onOrder }: { onOrder: () => void }) {
   if (selectedId) return <ListingDetails id={selectedId} onBack={() => setSelectedId(undefined)} onOrder={onOrder} />;
   return (
     <>
-      <Card style={supplyStyles.card}>
-        <SectionHeader title="Find crops" />
-        {filterFields.map(([field, label]) => (
-          <FieldInput key={field} label={label} accessibilityLabel={label} value={draft[field]} maxLength={120}
-            keyboardType={field.endsWith("price") ? "decimal-pad" : "default"}
-            onChangeText={(value) => setDraft({ ...draft, [field]: value })} />
-        ))}
-        <SectionHeader title="Sort by" />
-        <ChoiceRow value={draft.sort} onChange={(sort) => setDraft({ ...draft, sort, direction: sort === "newest" ? "desc" : "asc" })}
-          options={[
-            { value: "newest", label: "Date added" }, { value: "crop", label: "Crop" }, { value: "price", label: "Price" },
-            { value: "quality", label: "Quality" }, { value: "location", label: "Location" },
-          ]} />
-        <ChoiceRow value={draft.direction} onChange={(direction) => setDraft({ ...draft, direction })}
-          options={[{ value: "asc", label: "Ascending" }, { value: "desc", label: "Descending" }]} />
-        {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
-        <View style={supplyStyles.row}>
-          <AppButton title="Apply filters" onPress={apply} />
-          <AppButton title="Clear filters" variant="ghost" onPress={() => {
-            setDraft(initialFilters);
-            setFilters(initialFilters);
-            setPage(1);
-            setError("");
-          }} />
+      <View style={styles.marketTitle}>
+        <Text style={styles.marketHeading}>Marketplace</Text>
+        <Text style={styles.marketCaption}>Find produce that fits your needs.</Text>
+      </View>
+      <Card style={styles.filterCard}>
+        <View style={styles.filterCardHeader}>
+          <View style={styles.filterTitleRow}><View style={styles.filterIcon}><SlidersHorizontal size={18} color={palette.primary} /></View><View><Text style={styles.filterTitle}>Plan your purchase</Text><Text style={styles.filterSubtitle}>Search by crop, quality, location, or price.</Text></View></View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Clear all filters" onPress={() => { setDraft(initialFilters); setFilters(initialFilters); setPage(1); setError(""); }}><Text style={styles.clearText}>Clear</Text></Pressable>
         </View>
+        <View style={styles.filterSection}>
+          <Text style={styles.filterLabel}>Where and what?</Text>
+          <FieldInput label="Crop or variety" accessibilityLabel="Crop or variety" value={draft.crop} maxLength={120} left={<Search size={18} color={palette.primary} />}
+            onChangeText={(crop) => setDraft({ ...draft, crop })} />
+          <FieldInput label="Farm location" accessibilityLabel="Farm location" value={draft.location} maxLength={120} left={<MapPin size={18} color={palette.primary} />}
+            onChangeText={(location) => setDraft({ ...draft, location })} />
+          <FieldInput label="Quality preference" accessibilityLabel="Quality preference" value={draft.quality} maxLength={120} left={<Tag size={18} color={palette.primary} />}
+            onChangeText={(quality) => setDraft({ ...draft, quality })} />
+        </View>
+        <View style={styles.filterSection}>
+          <Text style={styles.filterLabel}>Your budget per unit</Text>
+          <View style={styles.priceGrid}>
+            <View style={styles.priceCell}><FieldInput label="Minimum (₹)" accessibilityLabel="Minimum price" value={draft.min_price} keyboardType="decimal-pad" onChangeText={(min_price) => setDraft({ ...draft, min_price })} /></View>
+            <View style={styles.priceCell}><FieldInput label="Maximum (₹)" accessibilityLabel="Maximum price" value={draft.max_price} keyboardType="decimal-pad" onChangeText={(max_price) => setDraft({ ...draft, max_price })} /></View>
+          </View>
+        </View>
+        <View style={styles.filterSection}>
+          <Text style={styles.filterLabel}>Sort results by</Text>
+          <ChoiceRow value={draft.sort} onChange={(sort) => setDraft({ ...draft, sort, direction: sort === "newest" ? "desc" : "asc" })}
+            options={[
+              { value: "newest", label: "Latest" }, { value: "price", label: "Price" }, { value: "location", label: "Location" },
+            ]} />
+        </View>
+        {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
+        <AppButton title="Search available crops" icon={<Search size={18} color="#FFFFFF" />} onPress={apply} />
       </Card>
       <LoadState loading={market.isPending} error={market.error} retry={() => market.refetch()}>
         {market.data?.items.length === 0 && <Text style={supplyStyles.info}>No available crops match these filters.</Text>}
@@ -195,6 +271,63 @@ function BuyerProfile({ onLogout }: { onLogout: () => void }) {
   );
 }
 
+const styles = StyleSheet.create({
+  homeHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4 },
+  brandRow: { flexDirection: "row", alignItems: "center", gap: 9 },
+  brandIcon: { width: 38, height: 38, borderRadius: 14, backgroundColor: palette.primary, alignItems: "center", justifyContent: "center" },
+  brandName: { color: palette.text, fontSize: 18, fontWeight: "900" },
+  verified: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: palette.lightGreen, paddingHorizontal: 9, paddingVertical: 7, borderRadius: 14 },
+  verifiedText: { color: palette.primaryDark, fontSize: 11, fontWeight: "800" },
+  heroCard: { backgroundColor: "#176A3A", borderColor: "#176A3A", padding: 24, gap: 12, overflow: "hidden" },
+  heroAccent: { width: 38, height: 38, borderRadius: 14, backgroundColor: "rgba(255,255,255,0.18)", alignItems: "center", justifyContent: "center" },
+  heroEyebrow: { color: "#BCE9B7", fontSize: 11, fontWeight: "900", letterSpacing: 1.1 },
+  heroTitle: { color: "#FFFFFF", fontSize: 28, fontWeight: "900", lineHeight: 34, maxWidth: 390 },
+  heroText: { color: "#E1F5DD", lineHeight: 21, fontWeight: "600", maxWidth: 420 },
+  heroButton: { alignSelf: "flex-start", backgroundColor: "#FFFFFF", marginTop: 4 },
+  actionGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
+  actionCard: { flexGrow: 1, flexBasis: "45%", minHeight: 168, borderRadius: 22, padding: 16, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#E5EEE2", justifyContent: "space-between" },
+  actionIcon: { width: 42, height: 42, borderRadius: 15, backgroundColor: palette.lightGreen, alignItems: "center", justifyContent: "center" },
+  actionTitle: { color: palette.text, fontSize: 16, fontWeight: "900", marginTop: 13 },
+  actionText: { color: palette.muted, fontSize: 12, fontWeight: "600", marginTop: 3 },
+  actionArrow: { position: "absolute", right: 14, bottom: 14, width: 31, height: 31, borderRadius: 12, backgroundColor: palette.lightGreen, alignItems: "center", justifyContent: "center" },
+  trustCard: { flexDirection: "row", alignItems: "center", gap: 13, backgroundColor: "#F0F8ED", borderColor: "#DCEED7" },
+  trustIcon: { width: 42, height: 42, borderRadius: 15, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center" },
+  trustCopy: { flex: 1, gap: 3 },
+  trustTitle: { color: palette.text, fontWeight: "900", fontSize: 14 },
+  trustText: { color: palette.muted, fontSize: 12, lineHeight: 17, fontWeight: "600" },
+  marketTitle: { gap: 3, marginTop: 4 },
+  marketHeading: { color: palette.text, fontSize: 27, fontWeight: "900" },
+  marketCaption: { color: palette.muted, fontWeight: "600" },
+  filterCard: { gap: 18, borderColor: "#DDEBDD" },
+  filterCardHeader: { flexDirection: "row", gap: 10, justifyContent: "space-between", alignItems: "flex-start" },
+  filterTitleRow: { flexDirection: "row", gap: 10, flex: 1 },
+  filterIcon: { width: 38, height: 38, borderRadius: 14, backgroundColor: palette.lightGreen, alignItems: "center", justifyContent: "center" },
+  filterTitle: { color: palette.text, fontSize: 16, fontWeight: "900" },
+  filterSubtitle: { color: palette.muted, fontSize: 12, fontWeight: "600", marginTop: 2, lineHeight: 17 },
+  clearText: { color: palette.primary, fontSize: 13, fontWeight: "800", paddingTop: 4 },
+  filterSection: { gap: 10 },
+  filterLabel: { color: palette.text, fontWeight: "900", fontSize: 13 },
+  priceGrid: { flexDirection: "row", gap: 10 },
+  priceCell: { flex: 1 },
+  ordersHeading: { gap: 3, marginTop: 4 },
+  ordersSwitcher: { gap: 14, backgroundColor: "#FFFFFF", borderColor: "#DDEBDD" },
+  ordersSwitcherHeader: { flexDirection: "row", alignItems: "center", gap: 11 },
+  ordersIcon: { width: 40, height: 40, borderRadius: 14, backgroundColor: palette.lightGreen, alignItems: "center", justifyContent: "center" },
+  ordersTitle: { color: palette.text, fontWeight: "900", fontSize: 15 },
+  ordersSubtitle: { color: palette.muted, fontSize: 12, marginTop: 2, fontWeight: "600" },
+  profileHero: { backgroundColor: "#176A3A", borderColor: "#176A3A", flexDirection: "row", alignItems: "center", gap: 14 },
+  profileAvatar: { width: 58, height: 58, borderRadius: 22, backgroundColor: "rgba(255,255,255,0.18)", alignItems: "center", justifyContent: "center" },
+  profileHeroCopy: { flex: 1, gap: 3 },
+  profileHeroName: { color: "#FFFFFF", fontSize: 20, fontWeight: "900" },
+  profileHeroRole: { color: "#DFF2D7", fontSize: 13, fontWeight: "700" },
+  profileMeta: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: "#EDF1EA" },
+  profileMetaLast: { borderBottomWidth: 0 },
+  profileMetaIcon: { width: 32, height: 32, borderRadius: 11, backgroundColor: palette.lightGreen, alignItems: "center", justifyContent: "center" },
+  profileMetaLabel: { color: palette.caption, fontSize: 11, fontWeight: "800" },
+  profileMetaValue: { color: palette.text, fontSize: 14, fontWeight: "700", marginTop: 2 },
+  profileSectionTitle: { color: palette.text, fontSize: 16, fontWeight: "900" },
+});
+
 function ProfileEditor({ profile, queryKey }: { profile: Profile; queryKey: string[] }) {
   const [name, setName] = useState(profile.name);
   const [location, setLocation] = useState(profile.location);
@@ -212,8 +345,28 @@ function ProfileEditor({ profile, queryKey }: { profile: Profile; queryKey: stri
     onError: (failure) => setError(failure.message),
   });
   return (
-    <Card style={supplyStyles.card}>
-      <SectionHeader title="Buyer profile" caption={`Verified phone · ${profile.phone}`} />
+    <>
+      <Card style={styles.profileHero}>
+        <View style={styles.profileAvatar}><CircleUserRound size={31} color="#FFFFFF" /></View>
+        <View style={styles.profileHeroCopy}>
+          <Text style={styles.profileHeroName}>{profile.name || "Buyer"}</Text>
+          <Text style={styles.profileHeroRole}>Buyer account · Verified</Text>
+        </View>
+        <ShieldCheck size={22} color="#BCE9B7" />
+      </Card>
+      <Card style={supplyStyles.card}>
+        <Text style={styles.profileSectionTitle}>Account details</Text>
+        <View style={styles.profileMeta}>
+          <View style={styles.profileMetaIcon}><Phone size={16} color={palette.primary} /></View>
+          <View><Text style={styles.profileMetaLabel}>VERIFIED PHONE</Text><Text style={styles.profileMetaValue}>{profile.phone}</Text></View>
+        </View>
+        <View style={[styles.profileMeta, styles.profileMetaLast]}>
+          <View style={styles.profileMetaIcon}><MapPin size={16} color={palette.primary} /></View>
+          <View><Text style={styles.profileMetaLabel}>BUYING LOCATION</Text><Text style={styles.profileMetaValue}>{profile.location || "Add your location"}</Text></View>
+        </View>
+      </Card>
+      <Card style={supplyStyles.card}>
+      <SectionHeader title="Edit profile" caption="Keep your buyer details up to date." />
       <FieldInput label="Name" accessibilityLabel="Name" value={name} onChangeText={setName} maxLength={100} />
       <FieldInput label="Location" accessibilityLabel="Location" value={location} onChangeText={setLocation} maxLength={120} />
       {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
@@ -225,6 +378,7 @@ function ProfileEditor({ profile, queryKey }: { profile: Profile; queryKey: stri
         setError("");
         save.mutate({ name: name.trim(), location: location.trim() });
       }} />
-    </Card>
+      </Card>
+    </>
   );
 }

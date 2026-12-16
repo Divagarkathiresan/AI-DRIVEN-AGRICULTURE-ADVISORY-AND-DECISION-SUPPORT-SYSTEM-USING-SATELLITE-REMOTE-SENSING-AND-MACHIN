@@ -16,6 +16,10 @@ from .database import connection
 
 JWT_ALGORITHM = "HS256"
 bearer_scheme = HTTPBearer(auto_error=False)
+LOCAL_TEST_PHONE_ROLES = {
+    "+911234567890": "farmer",
+    "+911234567891": "buyer",
+}
 
 
 class CurrentUser(BaseModel):
@@ -112,7 +116,7 @@ def get_account(request: Request, current_user: CurrentUser = Depends(get_curren
                        and not local_test_login_enabled(request)):
         raise HTTPException(status_code=401, detail="Account not found")
     if (current_user.local_test and not account.get("local_test")
-            and current_user.user_id != os.getenv("LOCAL_TEST_FARMER_USER_ID")):
+            and LOCAL_TEST_PHONE_ROLES.get(account.get("phone")) != account_role(account)):
         raise HTTPException(status_code=401, detail="Test account is no longer enabled")
     return account
 

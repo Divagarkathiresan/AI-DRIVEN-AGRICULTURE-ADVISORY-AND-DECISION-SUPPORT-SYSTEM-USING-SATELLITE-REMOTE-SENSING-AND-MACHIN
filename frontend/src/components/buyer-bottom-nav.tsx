@@ -1,7 +1,7 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
-import { CircleUserRound, ClipboardList, Home, Store } from "lucide-react-native";
+import { router, useLocalSearchParams, usePathname } from "expo-router";
+import { Bell, CircleUserRound, ClipboardList, Home, Store } from "lucide-react-native";
 
 import { palette, shadow } from "@/theme/agriculture";
 
@@ -9,12 +9,14 @@ const tabs = [
   { label: "Home", tab: "home", Icon: Home },
   { label: "Market", tab: "market", Icon: Store },
   { label: "Orders", tab: "orders", Icon: ClipboardList },
+  { label: "Alerts", tab: "notifications", Icon: Bell },
   { label: "Profile", tab: "profile", Icon: CircleUserRound },
 ] as const;
 
 export function BuyerBottomNav() {
   const { tab } = useLocalSearchParams<{ tab?: string }>();
-  const activeTab = typeof tab === "string" ? tab : "home";
+  const pathname = usePathname();
+  const activeTab = pathname === "/notifications" ? "notifications" : typeof tab === "string" ? tab : "home";
 
   return (
     <View style={styles.nav}>
@@ -25,7 +27,7 @@ export function BuyerBottomNav() {
           <Pressable
             key={value}
             style={styles.item}
-            onPress={() => router.replace(`/buyer-portal?tab=${value}` as never)}
+            onPress={() => value === "notifications" ? router.push("/notifications" as never) : router.replace(`/buyer-portal?tab=${value}` as never)}
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
             accessibilityLabel={label}
@@ -48,7 +50,7 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.78)", flexDirection: "row",
     alignItems: "center", justifyContent: "space-around", paddingHorizontal: 8, ...shadow,
   },
-  item: { minWidth: 62, minHeight: 54, alignItems: "center", justifyContent: "center", gap: 4 },
+  item: { flex: 1, minWidth: 0, minHeight: 54, alignItems: "center", justifyContent: "center", gap: 4 },
   iconBadge: { width: 30, height: 30, borderRadius: 12, backgroundColor: "rgba(240,244,236,0.58)", alignItems: "center", justifyContent: "center" },
   activeIconBadge: { backgroundColor: "rgba(234,246,231,0.94)" },
   label: { color: palette.caption, fontSize: 10, fontWeight: "700" },

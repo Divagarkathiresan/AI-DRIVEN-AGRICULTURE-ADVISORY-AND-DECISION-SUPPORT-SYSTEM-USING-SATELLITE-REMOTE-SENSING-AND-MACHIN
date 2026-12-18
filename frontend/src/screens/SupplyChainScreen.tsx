@@ -3,7 +3,7 @@ import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown } from "lucide-react-native";
+import { Bell, Check, ChevronDown } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, FieldInput, SectionHeader } from "@/components/ui";
@@ -11,7 +11,7 @@ import { useToast } from "@/components/toast";
 import {
   ChoiceRow, LoadState, OrderList, PageControls, formatPrice, parseAmount, supplyQuery, supplyStyles,
 } from "@/components/supply-chain/shared";
-import { createListing, getListings, removeListing, updateListing, type Listing, type ListingFields } from "@/services/api/supplyChain";
+import { createListing, getListings, getOrderNotifications, removeListing, suggestListingPrice, updateListing, type Listing, type ListingFields, type PriceSuggestion } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
 import { useFarmerFarms } from "@/hooks/use-farmer-data";
 import { palette } from "@/theme/agriculture";
@@ -25,21 +25,46 @@ const textFields = [
   ["unit", "Unit (e.g. kg)"], ["location", "Location"],
 ] as const;
 const listingFields = [
-  ["variety", "Variety"], ["description", "Description"], ["unit", "Unit (e.g. kg)"], ["location", "Location"],
+  ["variety", "Variety"], ["description", "Description"],
 ] as const;
 const qualityOptions = [
   { value: "Good", label: "Good" },
   { value: "Better", label: "Better" },
 ] as const;
+const sellingUnitOptions = [
+  { value: "gram", label: "Gram (g)" },
+  { value: "kilogram", label: "Kilogram (kg)" },
+  { value: "quintal", label: "Quintal (100 kg)" },
+  { value: "tonne", label: "Tonne (1,000 kg)" },
+] as const;
+const normalizeSellingUnit = (unit: string) => {
+  const value = unit.trim().toLowerCase();
+  if (["g", "gram", "grams"].includes(value)) return "gram";
+  if (["kg", "kgs", "kilogram", "kilograms"].includes(value)) return "kilogram";
+  if (["q", "quintal", "quintals"].includes(value)) return "quintal";
+  if (["t", "ton", "tons", "tonne", "tonnes"].includes(value)) return "tonne";
+  return unit;
+};
 const emptyListing = {
   crop_name: "", variety: "", description: "", quality: "", unit: "", location: "", quantity: 0, price: 0, available: true,
 };
 
 export function SupplyChainScreen() {
   const [tab, setTab] = useState<FarmerTab>("listings");
+  const userId = useAppStore((state) => state.auth.userId);
+  const notifications = useQuery({
+    queryKey: [...supplyQuery(userId), "notifications"], queryFn: () => getOrderNotifications(), refetchInterval: 20_000,
+  });
+  const unread = notifications.data?.items.filter((notification) => !notification.read).length ?? 0;
   return (
     <AppScreen withNav>
-      <AppButton title="Farmer dashboard" variant="ghost" onPress={() => router.replace("/homepage")} />
+      <View style={styles.topActions}>
+        <AppButton title="Farmer dashboard" variant="ghost" onPress={() => router.replace("/homepage")} />
+        <Pressable style={styles.notificationButton} onPress={() => router.push("/notifications" as never)} accessibilityLabel="Open notifications">
+          <Bell size={19} color={palette.text} />
+          {unread > 0 && <View style={styles.notificationBadge}><Text style={styles.notificationBadgeText}>{unread > 9 ? "9+" : unread}</Text></View>}
+        </Pressable>
+      </View>
       <SectionHeader title="Crop listings" caption="Create listings, manage availability, and follow incoming orders." />
       <ChoiceRow value={tab} onChange={setTab} options={farmerTabs} />
       {tab === "listings" ? <FarmerListings /> : <OrderList key={tab} farmer history={tab === "history"} />}
@@ -84,7 +109,7 @@ function FarmerListings() {
             <SectionHeader title={`${listing.crop_name} · ${listing.variety}`} caption={`${listing.quality} · ${listing.location}`} />
             <Text style={supplyStyles.strong}>{formatPrice(listing.price)} per {listing.unit}</Text>
             <Text style={supplyStyles.info}>
-              {listing.quantity} {listing.unit} in stock · {listing.available ? (listing.quantity > 0 ? "Listed" : "Out of stock") : "Hidden"}
+              Total stock · {listing.quantity} {listing.unit} · {listing.available ? (listing.quantity > 0 ? "Listed" : "Out of stock") : "Hidden"}
             </Text>
             <Text style={supplyStyles.info}>{listing.description}</Text>
             <View style={supplyStyles.row}>
@@ -109,9 +134,11 @@ function FarmerListings() {
 }
 
 function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClose: () => void; onSaved: () => void }) {
-  const [fields, setFields] = useState<ListingFields>(listing ?? emptyListing);
+  const [fields, setFields] = useState<ListingFields>(listing ? { ...listing, unit: normalizeSellingUnit(listing.unit) } : emptyListing);
+  const [selectedFarmId, setSelectedFarmId] = useState("");
   const [quantity, setQuantity] = useState(listing ? String(listing.quantity) : "");
   const [price, setPrice] = useState(listing ? String(listing.price) : "");
+  const [suggestion, setSuggestion] = useState<PriceSuggestion>();
   const [image, setImage] = useState<{ base64: string; uri: string }>();
   const [error, setError] = useState("");
   const userId = useAppStore((state) => state.auth.userId);
@@ -121,12 +148,10 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
   const yieldOptions = useMemo(() => {
     const options = (farms.data ?? [])
       .filter((farm) => Boolean(farm.crop_name?.trim()))
-      .map((farm) => ({ value: farm.crop_name.trim(), label: `${farm.crop_name.trim()} · ${farm.farm_name || "Farm yield"}` }));
-    if (fields.crop_name && !options.some((option) => option.value === fields.crop_name)) {
-      options.unshift({ value: fields.crop_name, label: fields.crop_name });
-    }
-    return options.filter((option, index, all) => all.findIndex((item) => item.value === option.value) === index);
-  }, [farms.data, fields.crop_name]);
+      .map((farm) => ({ value: farm.id || farm._id || "", crop: farm.crop_name.trim(), label: `${farm.crop_name.trim()} · ${farm.farm_name || "Farm yield"}` }))
+      .filter((option) => Boolean(option.value));
+    return options;
+  }, [farms.data]);
   const save = useMutation({
     mutationFn: ({ values, photo }: { values: ListingFields; photo?: string }) =>
       listing ? updateListing(listing.id, { ...values, image: photo, version: listing.version })
@@ -137,6 +162,28 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
     },
     onError: (failure) => setError(failure.message),
     onSettled: () => queryClient.invalidateQueries({ queryKey: [...supplyQuery(userId), "listings"] }),
+  });
+  const priceSuggestion = useMutation({
+    mutationFn: () => {
+      const stock = parseAmount(quantity, 3);
+      if (!selectedFarmId) throw new Error("Choose the farm yield before requesting a price suggestion.");
+      if (!fields.crop_name.trim() || !fields.unit.trim() || !fields.quality.trim() || !Number.isFinite(stock) || stock <= 0) {
+        throw new Error("Choose a farm yield and enter quality, unit, and total stock before requesting a price suggestion.");
+      }
+      return suggestListingPrice({
+        farm_id: selectedFarmId,
+        crop_name: fields.crop_name.trim(),
+        variety: fields.variety.trim(),
+        quality: fields.quality.trim(),
+        quantity: stock,
+        unit: fields.unit.trim(),
+      });
+    },
+    onSuccess: (result) => {
+      setSuggestion(result);
+      setError("");
+    },
+    onError: (failure) => setError(failure.message),
   });
 
   const pickImage = async () => {
@@ -162,7 +209,7 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
       values[field] = values[field].trim();
       if (!values[field]) return setError(`${label} is required.`);
     }
-    if (!Number.isFinite(values.quantity)) return setError("Enter stock from 0 to 1,000,000 with up to 3 decimal places.");
+    if (!Number.isFinite(values.quantity)) return setError("Enter total stock from 0 to 1,000,000 with up to 3 decimal places.");
     if (!Number.isFinite(values.price) || values.price <= 0) return setError("Enter a positive price with up to 2 decimal places.");
     if (!listing && !image) return setError("Choose a crop image.");
     setError("");
@@ -175,21 +222,42 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
       <SectionHeader title={listing ? "Edit farm-yield listing" : "Sell a farm yield"} caption="List produce harvested from one of your saved farms." />
       <DropdownField
         label="Farm yield"
-        value={fields.crop_name}
+        value={selectedFarmId}
         placeholder={farms.isPending ? "Loading your farms…" : "Choose a crop from your farms"}
         options={yieldOptions}
         disabled={farms.isPending || yieldOptions.length === 0}
-        onChange={(crop_name) => setFields({ ...fields, crop_name })}
+        onChange={(farmId) => {
+          const farm = yieldOptions.find((option) => option.value === farmId);
+          if (!farm) return;
+          setSelectedFarmId(farmId);
+          setFields({ ...fields, crop_name: farm.crop });
+          setSuggestion(undefined);
+        }}
       />
       {!farms.isPending && yieldOptions.length === 0 && !listing && <Text style={styles.helperText}>Add a farm with a crop first, then return here to list its yield.</Text>}
       <DropdownField label="Quality" value={fields.quality} placeholder="Choose quality" options={qualityOptions}
-        onChange={(quality) => setFields({ ...fields, quality })} />
+        onChange={(quality) => { setFields({ ...fields, quality }); setSuggestion(undefined); }} />
       {listingFields.map(([field, label]) => (
         <FieldInput key={field} label={label} accessibilityLabel={label} value={fields[field]} multiline={field === "description"}
-          maxLength={field === "description" ? 2000 : 120} onChangeText={(value) => setFields({ ...fields, [field]: value })} />
+          maxLength={field === "description" ? 2000 : 120} onChangeText={(value) => { setFields({ ...fields, [field]: value }); setSuggestion(undefined); }} />
       ))}
-      <FieldInput label="Available stock" accessibilityLabel="Available stock" value={quantity} onChangeText={setQuantity} keyboardType="decimal-pad" />
-      <FieldInput label="Price per unit (INR)" accessibilityLabel="Price per unit (INR)" value={price} onChangeText={setPrice} keyboardType="decimal-pad" />
+      <DropdownField label="Unit" value={fields.unit} placeholder="Choose selling unit" options={sellingUnitOptions}
+        onChange={(unit) => { setFields({ ...fields, unit }); setSuggestion(undefined); }} />
+      <FieldInput label="Location" accessibilityLabel="Location" value={fields.location} maxLength={120}
+        onChangeText={(location) => setFields({ ...fields, location })} />
+      <FieldInput label="Total stock" accessibilityLabel="Total stock" value={quantity} onChangeText={(value) => { setQuantity(value); setSuggestion(undefined); }} keyboardType="decimal-pad" />
+      <View style={styles.priceRow}>
+        <View style={styles.priceField}>
+          <FieldInput label="Price per unit (INR)" accessibilityLabel="Price per unit (INR)" value={price} onChangeText={setPrice} keyboardType="decimal-pad" />
+        </View>
+        <AppButton title="Suggest Price" variant="secondary" loading={priceSuggestion.isPending} onPress={() => priceSuggestion.mutate()} style={styles.suggestButton} />
+      </View>
+      {suggestion && (
+        <View style={styles.suggestionRow}>
+          <Text style={styles.suggestionText}>Recommended price: ₹{suggestion.price.toFixed(2)} per {fields.unit}</Text>
+          <AppButton title="Use Suggested Price" variant="secondary" onPress={() => setPrice(suggestion.price.toFixed(2))} style={styles.useSuggestionButton} />
+        </View>
+      )}
       <ChoiceRow value={fields.available ? "listed" : "hidden"} onChange={(value) => setFields({ ...fields, available: value === "listed" })}
         options={[{ value: "listed", label: "Listed" }, { value: "hidden", label: "Hidden" }]} />
       {image && <Image source={{ uri: image.uri }} style={supplyStyles.image} accessibilityLabel="Selected crop image" />}
@@ -228,7 +296,17 @@ function DropdownField({ label, value, placeholder, options, onChange, disabled 
 }
 
 const styles = StyleSheet.create({
+  topActions: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  notificationButton: { width: 42, height: 42, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: palette.border },
+  notificationBadge: { position: "absolute", top: -4, right: -4, minWidth: 17, height: 17, paddingHorizontal: 3, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: palette.danger },
+  notificationBadgeText: { color: "#FFFFFF", fontSize: 9, fontWeight: "900" },
   helperText: { color: palette.muted, fontSize: 12, lineHeight: 18, marginTop: -4 },
+  priceRow: { flexDirection: "row", alignItems: "flex-end", gap: 10 },
+  priceField: { flex: 1 },
+  suggestButton: { minHeight: 52, paddingHorizontal: 14, marginBottom: 0 },
+  suggestionRow: { gap: 9, padding: 12, borderRadius: 16, backgroundColor: palette.lightGreen },
+  suggestionText: { color: palette.primaryDark, fontWeight: "800", fontSize: 14 },
+  useSuggestionButton: { alignSelf: "flex-start", minHeight: 42, paddingHorizontal: 14 },
   dropdownWrap: { gap: 7 },
   dropdownLabel: { color: palette.text, fontWeight: "700", fontSize: 14 },
   dropdownButton: { minHeight: 54, borderWidth: 1, borderColor: palette.border, borderRadius: 20, backgroundColor: "#FFFFFF", paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },

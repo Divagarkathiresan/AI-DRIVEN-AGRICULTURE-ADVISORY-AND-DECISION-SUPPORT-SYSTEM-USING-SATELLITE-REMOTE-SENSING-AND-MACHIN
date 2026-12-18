@@ -12,6 +12,7 @@ MAX_IMAGE_BYTES = 2 * 1024 * 1024
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)]
+DeliveryAddress = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
 Quantity = Annotated[Decimal, Field(ge=0, le=MAX_QUANTITY, decimal_places=3)]
 PurchaseQuantity = Annotated[Quantity, Field(gt=0)]
 Price = Annotated[Decimal, Field(gt=0, le=1_000_000, decimal_places=2)]
@@ -42,6 +43,19 @@ class ListingEdit(ListingFields):
     image: ImagePayload | None = None
 
 
+class PriceSuggestionRequest(BaseModel):
+    """The existing listing values used to price one selling unit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    farm_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    crop_name: ShortText
+    variety: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    quality: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    quantity: Annotated[Decimal, Field(gt=0, le=MAX_QUANTITY, decimal_places=3)]
+    unit: ShortText
+
+
 class OrderCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -49,6 +63,7 @@ class OrderCreate(BaseModel):
     quantity: PurchaseQuantity
     expected_price: Price
     expected_unit: ShortText
+    delivery_address: DeliveryAddress
     request_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{16,80}$")]
 
 

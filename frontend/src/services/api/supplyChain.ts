@@ -14,8 +14,21 @@ export type ListingFields = {
 
 export type Listing = ListingFields & { id: string; version: number };
 export type ListingDetail = Listing & { image: string; farmer: { name: string; location: string } };
+export type PriceSuggestionRequest = Pick<ListingFields, "crop_name" | "variety" | "quality" | "quantity" | "unit"> & {
+  farm_id: string;
+};
+export type PriceSuggestion = { price: number };
 export type Profile = { name: string; phone: string; location: string };
 export type OrderStatus = "Pending" | "Accepted" | "Processing" | "Completed" | "Rejected" | "Cancelled";
+export type OrderNotification = {
+  id: string;
+  order_id: string;
+  status: OrderStatus;
+  title: string;
+  message: string;
+  read: boolean;
+  created_at: string;
+};
 export type Order = {
   id: string;
   crop_name: string;
@@ -28,6 +41,7 @@ export type Order = {
   buyer: Profile;
   farmer: Profile;
   location: string;
+  delivery_address: string;
   history: { status: OrderStatus; at: string }[];
 };
 
@@ -47,6 +61,7 @@ type OrderRequest = {
   quantity: number;
   expected_price: number;
   expected_unit: string;
+  delivery_address: string;
   request_id: string;
 };
 const base = "/supply-chain";
@@ -62,6 +77,9 @@ export const updateListing = async (id: string, fields: ListingFields & { versio
 
 export const removeListing = async (id: string) => apiClient.delete(`${base}/listings/${id}`);
 
+export const suggestListingPrice = async (payload: PriceSuggestionRequest) =>
+  (await apiClient.post<PriceSuggestion>(`${base}/price-suggestion`, payload)).data;
+
 export const browseListings = async (filters: Filters, page: number) => {
   const params = { ...filters, min_price: filters.min_price || undefined, max_price: filters.max_price || undefined, page };
   return (await apiClient.get<Page<Listing>>(`${base}/marketplace`, { params })).data;
@@ -72,6 +90,15 @@ export const getListingDetail = async (id: string) =>
 
 export const getOrders = async (history: boolean, page: number) =>
   (await apiClient.get<Page<Order>>(`${base}/orders`, { params: { history, page } })).data;
+
+export const getOrderNotifications = async (page = 1) =>
+  (await apiClient.get<Page<OrderNotification>>(`${base}/notifications`, { params: { page } })).data;
+
+export const markOrderNotificationsRead = async () =>
+  apiClient.patch(`${base}/notifications/read`);
+
+export const clearOrderNotifications = async () =>
+  apiClient.delete(`${base}/notifications`);
 
 export const placeOrder = async (order: OrderRequest) =>
   (await apiClient.post<Order>(`${base}/orders`, order)).data;

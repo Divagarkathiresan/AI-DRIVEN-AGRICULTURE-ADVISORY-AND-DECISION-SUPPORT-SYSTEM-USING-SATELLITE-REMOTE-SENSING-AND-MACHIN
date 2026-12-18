@@ -27,10 +27,11 @@ market_prices_collection = None
 carbon_reports_collection = None
 crop_listings = None
 buyer_orders = None
+order_notifications = None
 
 def connect():
     global client, users_collection, predictions_collection, otp_collection, farms_collection, satellite_reports_collection, irrigation_reports_collection, market_prices_collection, carbon_reports_collection
-    global crop_listings, buyer_orders
+    global crop_listings, buyer_orders, order_notifications
     client = MongoClient(MONGODB_URI)
     db = client[DATABASE_NAME]
     users_collection = db["users"]
@@ -45,10 +46,12 @@ def connect():
     utc = CodecOptions(tz_aware=True)
     crop_listings = db.get_collection("crop_listings", codec_options=utc)
     buyer_orders = db.get_collection("buyer_orders", codec_options=utc)
+    order_notifications = db.get_collection("order_notifications", codec_options=utc)
     users_collection.create_index([("phone", 1), ("_id", 1)])
     crop_listings.create_index([("removed", 1), ("available", 1), ("created_at", -1), ("_id", -1)])
     crop_listings.create_index([("farmer_id", 1), ("created_at", -1)])
     buyer_orders.create_index([("buyer_id", 1), ("request_id", 1)], unique=True)
     buyer_orders.create_index([("buyer_id", 1), ("created_at", -1)])
     buyer_orders.create_index([("farmer_id", 1), ("created_at", -1)])
+    order_notifications.create_index([("recipient_id", 1), ("created_at", -1)])
     otp_collection.create_index("expires_at", expireAfterSeconds=0)

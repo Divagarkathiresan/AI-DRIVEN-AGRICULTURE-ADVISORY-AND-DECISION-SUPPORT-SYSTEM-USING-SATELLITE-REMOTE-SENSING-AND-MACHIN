@@ -13,6 +13,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, OperationFailure
 from pymongo.write_concern import WriteConcern
+import requests
 
 from .auth import CurrentUser, account_role, get_account, require_buyer, require_farmer
 from .database import connection as db
@@ -25,6 +26,7 @@ from .supply_chain_schemas import (
     ListingEdit,
     OrderCreate,
     OrderUpdate,
+    PriceSuggestionRequest,
     Price,
 )
 
@@ -43,12 +45,124 @@ FARMER_TRANSITIONS = {
 BUYER_TRANSITIONS = {"Pending": {"Cancelled"}}
 SORT_FIELDS = {"newest": "created_at", "crop": "crop_name", "price": "price_minor",
                "quality": "quality", "location": "location"}
+MANDI_API_URL = "https://api.dharun.dev/v1/mandi"
+NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
+UNIT_KILOGRAMS = {
+    "g": 0.001, "gram": 0.001, "grams": 0.001,
+    "kg": 1, "kgs": 1, "kilogram": 1, "kilograms": 1,
+    "q": 100, "quintal": 100, "quintals": 100,
+    "t": 1000, "ton": 1000, "tons": 1000, "tonne": 1000, "tonnes": 1000,
+}
+
+
+def order_notification_response(document: dict):
+    return {
+        "id": str(document["_id"]), "order_id": document["order_id"], "status": document["status"],
+        "title": document["title"], "message": document["message"], "read": document["read"],
+        "created_at": document["created_at"],
+    }
+
+
+def add_order_notifications(order: dict, status: str, now: datetime, session):
+    crop = f"{order['crop_name']} · {order['variety']}"
+    if status == "Pending":
+        messages = {
+            order["buyer_id"]: ("Order placed", f"Your order for {crop} has been sent to the farmer."),
+            order["farmer_id"]: ("New order received", f"A buyer ordered {order['quantity_units'] / QUANTITY_SCALE:g} {order['unit']} of {crop}."),
+        }
+    else:
+        messages = {
+            order["buyer_id"]: (f"Order {status.lower()}", f"Your order for {crop} is now {status.lower()}"),
+            order["farmer_id"]: (f"Order {status.lower()}", f"The order for {crop} is now {status.lower()}"),
+        }
+    db.order_notifications.insert_many([
+        {"recipient_id": recipient_id, "order_id": str(order["_id"]), "status": status,
+         "title": title, "message": message, "read": False, "created_at": now}
+        for recipient_id, (title, message) in messages.items()
+    ], session=session)
 
 
 def object_id(value: str):
     if not ObjectId.is_valid(value):
         raise HTTPException(status_code=404, detail="Resource not found")
     return ObjectId(value)
+
+
+def farm_market_location(farm: dict) -> tuple[str, str]:
+    """Return cached administrative location, resolving old coordinate-only farms once."""
+    cached = farm.get("market_location") or {}
+    if cached.get("state") and cached.get("district"):
+        return cached["state"], cached["district"]
+
+    location = farm.get("location") or {}
+    try:
+        latitude, longitude = float(location["latitude"]), float(location["longitude"])
+        response = requests.get(
+            NOMINATIM_REVERSE_URL,
+            params={"lat": latitude, "lon": longitude, "format": "jsonv2", "zoom": 10},
+            headers={"User-Agent": "SmartAgricultureAdvisory/1.0"}, timeout=5,
+        )
+        response.raise_for_status()
+        address = response.json().get("address", {})
+        state = address.get("state") or address.get("state_district")
+        district = address.get("state_district") or address.get("county") or address.get("district")
+        if not state or not district:
+            raise ValueError("State or district was not returned")
+    except (KeyError, TypeError, ValueError, requests.RequestException) as error:
+        raise HTTPException(status_code=422, detail="We could not determine the selected farm's state and district for a mandi price lookup.") from error
+
+    db.farms_collection.update_one({"_id": farm["_id"]}, {"$set": {"market_location": {"state": state, "district": district}}})
+    return state, district
+
+
+def mandi_records(commodity: str, state: str, district: str | None = None) -> list[dict]:
+    try:
+        response = requests.get(
+            MANDI_API_URL,
+            params={
+                "commodity": commodity,
+                "state": state,
+                **({"district": district} if district else {}),
+            },
+            timeout=8,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (ValueError, requests.RequestException) as error:
+        raise HTTPException(status_code=502, detail="Unable to retrieve current mandi prices. Please try again shortly.") from error
+    return payload.get("data", []) if isinstance(payload, dict) else []
+
+
+def average_modal_price(records: list[dict]) -> float | None:
+    """The Dharun API returns mandi modal prices in rupees per quintal."""
+    prices = []
+    for record in records:
+        try:
+            price = float(record["modal_price"])
+            if price > 0:
+                prices.append(price)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sum(prices) / len(prices) if prices else None
+
+
+def suggested_price(data: PriceSuggestionRequest, farmer: CurrentUser) -> float:
+    farm = db.farms_collection.find_one({"_id": object_id(data.farm_id)})
+    if not farm:
+        raise HTTPException(status_code=404, detail="Selected farm not found.")
+    if str(farm.get("user_id")) not in farmer.farm_owner_ids:
+        raise HTTPException(status_code=403, detail="You do not have access to the selected farm.")
+    unit_kg = UNIT_KILOGRAMS.get(data.unit.lower().replace(" ", ""))
+    if unit_kg is None:
+        raise HTTPException(status_code=422, detail="Mandi prices can be converted only to grams, kilograms, quintals, or tonnes.")
+    state, district = farm_market_location(farm)
+    # Average every modal_price returned by the mandi API. The district query
+    # is preferred; state data remains the fallback when it has no records.
+    for location_district in (district, None):
+        average_per_quintal = average_modal_price(mandi_records(data.crop_name, state, location_district))
+        if average_per_quintal is not None:
+            return round(average_per_quintal * unit_kg / 100, 2)
+    raise HTTPException(status_code=404, detail="No current mandi price is available for this crop in the selected farm's district or state.")
 
 
 def normalize_image(encoded: str) -> bytes:
@@ -89,11 +203,17 @@ def listing_response(document: dict):
     }
 
 
+@router.post("/price-suggestion")
+def price_suggestion(data: PriceSuggestionRequest, farmer: Farmer):
+    return {"price": suggested_price(data, farmer)}
+
+
 def order_response(document: dict):
     fields = ("buyer_id", "farmer_id", "listing_id", "crop_name", "variety", "unit",
               "location", "status", "history", "buyer", "farmer", "created_at", "updated_at")
     return {
         **{field: document[field] for field in fields},
+        "delivery_address": document.get("delivery_address", "Not provided"),
         "id": str(document["_id"]),
         "quantity": document["quantity_units"] / QUANTITY_SCALE,
         "unit_price": document["price_minor"] / PRICE_SCALE,
@@ -240,6 +360,24 @@ def list_orders(account: Account, page: Page = 1, history: bool = False):
     return page_results(cursor, page, order_response)
 
 
+@router.get("/notifications")
+def list_order_notifications(account: Account, page: Page = 1):
+    cursor = db.order_notifications.find({"recipient_id": str(account["_id"])}).sort([("created_at", -1), ("_id", -1)])
+    return page_results(cursor, page, order_notification_response)
+
+
+@router.patch("/notifications/read")
+def mark_order_notifications_read(account: Account):
+    db.order_notifications.update_many({"recipient_id": str(account["_id"]), "read": False}, {"$set": {"read": True}})
+    return Response(status_code=204)
+
+
+@router.delete("/notifications", status_code=204)
+def clear_order_notifications(account: Account):
+    db.order_notifications.delete_many({"recipient_id": str(account["_id"])})
+    return Response(status_code=204)
+
+
 @router.post("/orders", status_code=201)
 def place_order(data: OrderCreate, buyer: Buyer):
     listing_id = object_id(data.listing_id)
@@ -249,7 +387,8 @@ def place_order(data: OrderCreate, buyer: Buyer):
 
     def verify_replay(order):
         if (order["listing_id"] != str(listing_id) or order["quantity_units"] != units
-                or order["price_minor"] != expected_price or order["unit"] != data.expected_unit):
+                or order["price_minor"] != expected_price or order["unit"] != data.expected_unit
+                or order.get("delivery_address") != data.delivery_address):
             raise HTTPException(status_code=409, detail="Order request ID is already in use.")
         return order
 
@@ -273,11 +412,13 @@ def place_order(data: OrderCreate, buyer: Buyer):
         order = {
             **request, **{field: listing[field] for field in ("farmer_id", "crop_name", "variety", "unit", "location", "price_minor")},
             "listing_id": str(listing_id), "quantity_units": units,
+            "delivery_address": data.delivery_address,
             "total_minor": (listing["price_minor"] * units + QUANTITY_SCALE // 2) // QUANTITY_SCALE,
             "buyer": contact(buyer), "farmer": contact(farmer), "status": "Pending",
             "history": [{"status": "Pending", "at": now}], "created_at": now, "updated_at": now,
         }
         db.buyer_orders.insert_one(order, session=session)
+        add_order_notifications(order, "Pending", now, session)
         return order
 
     try:
@@ -320,10 +461,12 @@ def update_order(order_id: str, data: OrderUpdate, account: Account):
             if result.matched_count != 1:
                 raise HTTPException(status_code=409, detail="Order reservation is unavailable.")
 
-        return db.buyer_orders.find_one_and_update(
+        updated = db.buyer_orders.find_one_and_update(
             owned, {"$set": {"status": data.status, "updated_at": now},
                     "$push": {"history": {"status": data.status, "at": now}}},
             return_document=ReturnDocument.AFTER, session=session,
         )
+        add_order_notifications(updated, data.status, now, session)
+        return updated
 
     return order_response(run_transaction(transition))

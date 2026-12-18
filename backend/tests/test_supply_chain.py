@@ -90,7 +90,8 @@ def listing_data(**updates):
 def submit(api, buyer, listing, quantity, request_id=None):
     return api.post(f"{BASE}/orders", headers=buyer, json={
         "listing_id": listing["id"], "quantity": quantity, "expected_price": listing["price"],
-        "expected_unit": listing["unit"], "request_id": request_id or uuid4().hex,
+        "expected_unit": listing["unit"], "delivery_address": "12 Market Road, Coimbatore",
+        "request_id": request_id or uuid4().hex,
     })
 
 
@@ -100,6 +101,10 @@ def change(api, headers, order, status):
 
 def stock(api, farmer):
     return assert_status(api.get(f"{BASE}/listings", headers=farmer), 200)["items"][0]["quantity"]
+
+
+def notifications(api, headers):
+    return assert_status(api.get(f"{BASE}/notifications", headers=headers), 200)["items"]
 
 
 def test_local_auto_login_for_both_roles(api, monkeypatch):
@@ -270,6 +275,15 @@ def test_listings_filters_permissions_and_order_lifecycle(api):
     assert order["total_price"] == 63.88
     assert order["status"] == "Pending"
     assert order["buyer"]["phone"] == BUYER
+    assert order["delivery_address"] == "12 Market Road, Coimbatore"
+    assert notifications(api, buyer)[0]["status"] == "Pending"
+    assert notifications(api, farmer)[0]["title"] == "New order received"
+    assert_status(api.patch(f"{BASE}/notifications/read", headers=buyer), 204)
+    assert notifications(api, buyer)[0]["read"]
+    assert not notifications(api, farmer)[0]["read"]
+    assert_status(api.delete(f"{BASE}/notifications", headers=buyer), 204)
+    assert notifications(api, buyer) == []
+    assert len(notifications(api, farmer)) == 1
     assert assert_status(submit(api, buyer, listing, "2.500", key), 201)["id"] == order["id"]
     assert_status(submit(api, buyer, listing, 1, key), 409)
     assert stock(api, farmer) == 8
@@ -289,6 +303,8 @@ def test_listings_filters_permissions_and_order_lifecycle(api):
     assert_status(change(api, buyer, order, "Cancelled"), 409)
     assert_status(change(api, farmer, order, "Processing"), 200)
     completed = assert_status(change(api, farmer, order, "Completed"), 200)
+    assert [item["status"] for item in notifications(api, buyer)[:3]] == ["Completed", "Processing", "Accepted"]
+    assert [item["status"] for item in notifications(api, farmer)[:4]] == ["Completed", "Processing", "Accepted", "Pending"]
     assert completed["unit_price"] == 25.55 and completed["total_price"] == 63.88
     assert stock(api, farmer) == 8 and updated["price"] == 40
     assert [step["status"] for step in completed["history"]] == ["Pending", "Accepted", "Processing", "Completed"]

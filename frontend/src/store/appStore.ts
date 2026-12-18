@@ -38,6 +38,7 @@ type AppState = {
   setSelectedFarm: (farm: Farm | null) => void;
   addHarvestNotification: (notification: Omit<AppNotification, "id" | "createdAt" | "read">) => void;
   markNotificationsRead: () => void;
+  clearNotifications: () => void;
 };
 
 const defaultAuth: AuthSession = {
@@ -108,6 +109,7 @@ export const useAppStore = create<AppState>()(
       markNotificationsRead: () => set((state) => ({
         notifications: state.notifications.map((notification) => ({ ...notification, read: true })),
       })),
+      clearNotifications: () => set({ notifications: [] }),
     }),
     {
       name: "smart-agriculture-state",

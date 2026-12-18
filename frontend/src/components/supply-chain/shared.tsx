@@ -111,6 +111,7 @@ export function OrderList({ farmer, history }: { farmer: boolean; history: boole
               <Text style={supplyStyles.info}>
                 {farmer ? "Buyer" : "Farmer"} · {[person.name, person.phone, person.location].filter(Boolean).join(" · ")}
               </Text>
+              {farmer && <Text style={supplyStyles.info}>Delivery address · {order.delivery_address}</Text>}
               {order.history.map((event) => (
                 <Text key={event.status} style={supplyStyles.info}>
                   {event.status} · {new Date(event.at).toLocaleString()}

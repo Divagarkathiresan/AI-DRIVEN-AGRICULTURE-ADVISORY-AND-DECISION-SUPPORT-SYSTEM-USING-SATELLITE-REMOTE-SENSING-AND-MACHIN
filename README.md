@@ -96,7 +96,10 @@ Choose **Farmer** or **Buyer** on Login or Register. `POST /auth/send-otp` accep
 | `GET /supply-chain/marketplace` | Buyer-only search by crop or variety, quality, location and price range. Sort by date, crop, price, quality or location |
 | `GET /supply-chain/marketplace/{id}` | Buyer-only crop detail, image and farmer information |
 | `GET /supply-chain/orders?history=true` | Buyer purchases or farmer sales. The default returns active orders |
-| `POST /supply-chain/orders` | Buyer places an order with quantity, expected price and unit, and a retry-safe request ID |
+| `POST /supply-chain/orders` | Buyer places an order with quantity, delivery address, expected price and unit, and a retry-safe request ID |
+| `GET /supply-chain/notifications` | Buyer or farmer lists private order notifications |
+| `PATCH /supply-chain/notifications/read` | Buyer or farmer marks their order notifications as read |
+| `DELETE /supply-chain/notifications` | Buyer or farmer permanently clears their own order notifications |
 | `PATCH /supply-chain/orders/{id}/status` | Buyer or farmer updates their order within the permitted transitions |
 
 List endpoints accept `page` starting at 1 and return `items` and `has_more`. Send the listing’s current `version` when editing. A stale revision returns HTTP 409. Crop photos may be JPEG, PNG or WebP up to 2 MB and 12 megapixels. Send the photo as base64 in the listing’s `image` field. The API stores a resized JPEG and serves it as a data URI in marketplace detail.
@@ -107,7 +110,8 @@ List endpoints accept `page` starting at 1 and return `items` and `has_more`. Se
 | --- | --- |
 | `users` | Existing `_id`, `uid`, `phone`, `name`, timestamps, plus `role` and optional buyer `location` |
 | `crop_listings` | `_id`, `farmer_id` referencing `users._id`, crop name, variety, description, quality, unit, location, JPEG image, `stock`, `reserved`, `price_minor`, `available`, `removed`, timestamps and `version` |
-| `buyer_orders` | `_id`, `listing_id`, `buyer_id`, `farmer_id`, crop and contact snapshots, `quantity_units`, `price_minor`, `total_minor`, `status`, `history`, timestamps, and `request_id` unique per buyer |
+| `buyer_orders` | `_id`, `listing_id`, `buyer_id`, `farmer_id`, crop and contact snapshots, delivery address, `quantity_units`, `price_minor`, `total_minor`, `status`, `history`, timestamps, and `request_id` unique per buyer |
+| `order_notifications` | Recipient-specific order placement and status-update notifications, including read state and timestamp |
 
 References use string forms of MongoDB ObjectIds. Quantities use thousandths of the listed unit and money uses integer paise. The API calculates totals from the listing price and stores the order-time price and total.
 

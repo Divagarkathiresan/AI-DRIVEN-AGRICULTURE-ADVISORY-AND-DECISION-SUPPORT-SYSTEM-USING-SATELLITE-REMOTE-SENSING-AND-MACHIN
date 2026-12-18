@@ -57,6 +57,9 @@ export default function RootLayout() {
               <Stack.Screen name="register" />
               <Stack.Screen name="otp" />
             </Stack.Protected>
+            <Stack.Protected guard={auth.isAuthenticated}>
+              <Stack.Screen name="notifications" />
+            </Stack.Protected>
             <Stack.Protected guard={auth.isAuthenticated && auth.role !== "buyer"}>
               <Stack.Screen name="homepage" />
               <Stack.Screen name="farms" />
@@ -65,7 +68,6 @@ export default function RootLayout() {
               <Stack.Screen name="daily-report" />
               <Stack.Screen name="predict-crop" />
               <Stack.Screen name="disease-prediction" />
-              <Stack.Screen name="notifications" />
               <Stack.Screen name="profile" />
               <Stack.Screen name="supply-chain" />
             </Stack.Protected>

@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, BadgeCheck, CircleUserRound, ClipboardList, MapPin, Phone, Search, ShieldCheck, ShoppingBasket, SlidersHorizontal, Sparkles, Store, Tag } from "lucide-react-native";
+import { ArrowUpRight, BadgeCheck, Bell, CircleUserRound, ClipboardList, MapPin, Phone, Search, ShieldCheck, ShoppingBasket, SlidersHorizontal, Sparkles, Store, Tag, X } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { useToast } from "@/components/toast";
@@ -11,7 +11,7 @@ import {
   ChoiceRow, LoadState, OrderList, PageControls, formatPrice, parseAmount, supplyQuery, supplyStyles,
 } from "@/components/supply-chain/shared";
 import {
-  browseListings, getBuyerProfile, getListingDetail, placeOrder, updateBuyerProfile, type Filters, type Profile,
+  browseListings, getBuyerProfile, getListingDetail, getOrderNotifications, placeOrder, updateBuyerProfile, type Filters, type Profile,
 } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
@@ -71,6 +71,11 @@ function BuyerOrders() {
 }
 
 function BuyerHome({ onExplore, onOrders }: { onExplore: () => void; onOrders: () => void }) {
+  const userId = useAppStore((state) => state.auth.userId);
+  const notifications = useQuery({
+    queryKey: [...supplyQuery(userId), "notifications"], queryFn: () => getOrderNotifications(), refetchInterval: 20_000,
+  });
+  const unread = notifications.data?.items.filter((notification) => !notification.read).length ?? 0;
   return (
     <>
       <View style={styles.homeHeader}>
@@ -78,7 +83,13 @@ function BuyerHome({ onExplore, onOrders }: { onExplore: () => void; onOrders: (
           <View style={styles.brandIcon}><ShoppingBasket size={21} color="#FFFFFF" /></View>
           <Text style={styles.brandName}>AgriMarket</Text>
         </View>
-        <View style={styles.verified}><BadgeCheck size={15} color={palette.primary} /><Text style={styles.verifiedText}>Verified trade</Text></View>
+        <View style={styles.headerActions}>
+          <Pressable style={styles.notificationButton} onPress={() => router.push("/notifications" as never)} accessibilityLabel="Open notifications">
+            <Bell size={19} color={palette.text} />
+            {unread > 0 && <View style={styles.notificationBadge}><Text style={styles.notificationBadgeText}>{unread > 9 ? "9+" : unread}</Text></View>}
+          </Pressable>
+          <View style={styles.verified}><BadgeCheck size={15} color={palette.primary} /><Text style={styles.verifiedText}>Verified trade</Text></View>
+        </View>
       </View>
 
       <Card style={styles.heroCard}>
@@ -199,6 +210,8 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
   const queryClient = useQueryClient();
   const toast = useToast();
   const [quantity, setQuantity] = useState("");
+  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [orderDialogVisible, setOrderDialogVisible] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<{ terms: string; id: string } | null>(null);
   const detail = useQuery({ queryKey: [...supplyQuery(userId), "detail", id], queryFn: () => getListingDetail(id) });
@@ -206,6 +219,7 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
     mutationFn: placeOrder,
     onSuccess: (order) => {
       toast.show(`Order placed for ${formatPrice(order.total_price)}.`, "success");
+      setOrderDialogVisible(false);
       onOrder();
     },
     onError: (failure) => setError(failure.message),
@@ -223,13 +237,19 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
       setError(`Enter a quantity up to ${listing.quantity} ${listing.unit} with at most 3 decimal places.`);
       return;
     }
-    const terms = JSON.stringify([amount, listing.price, listing.unit]);
+    const address = deliveryAddress.trim();
+    if (address.length < 5) {
+      setError("Enter a delivery address with at least 5 characters.");
+      return;
+    }
+    const terms = JSON.stringify([amount, listing.price, listing.unit, address]);
     if (request.current?.terms !== terms) {
       request.current = { terms, id: `order_${Date.now()}_${Math.random().toString(36).slice(2)}` };
     }
     setError("");
     purchase.mutate({
-      listing_id: id, quantity: amount, expected_price: listing.price, expected_unit: listing.unit, request_id: request.current.id,
+      listing_id: id, quantity: amount, expected_price: listing.price, expected_unit: listing.unit,
+      delivery_address: address, request_id: request.current.id,
     });
   };
 
@@ -240,19 +260,36 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
         {listing && (
           <Card style={supplyStyles.card}>
             <Image source={{ uri: listing.image }} style={supplyStyles.image} accessibilityLabel={`${listing.crop_name} crop image`} />
-            <SectionHeader title={`${listing.crop_name} · ${listing.variety}`} caption={`${listing.quality} · ${listing.location}`} />
+            <SectionHeader title={`${listing.crop_name} · ${listing.variety}`} caption={listing.quality} />
             <Text style={supplyStyles.info}>{listing.description}</Text>
+            <Text style={supplyStyles.info}>Location · {listing.location}</Text>
             <Text style={supplyStyles.info}>Farmer · {listing.farmer.name || "Name unavailable"} · {listing.farmer.location}</Text>
-            <Text style={supplyStyles.strong}>{formatPrice(listing.price)} per {listing.unit}</Text>
-            <Text style={supplyStyles.info}>{listing.quantity} {listing.unit} available</Text>
-            <FieldInput label={`Purchase quantity (${listing.unit})`} accessibilityLabel="Purchase quantity" value={quantity}
-              onChangeText={setQuantity} keyboardType="decimal-pad" />
-            <Text style={supplyStyles.strong}>Total {formatPrice(totalMinor / 100)}</Text>
-            <AppButton title="Place order" loading={purchase.isPending} onPress={submit} />
+            <Text style={supplyStyles.strong}>Price · {formatPrice(listing.price)} per {listing.unit}</Text>
+            <Text style={supplyStyles.info}>Available stock · {listing.quantity} {listing.unit}</Text>
+            <AppButton title="Place order" onPress={() => { setError(""); setOrderDialogVisible(true); }} />
           </Card>
         )}
       </LoadState>
-      {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
+      {listing && (
+        <Modal visible={orderDialogVisible} transparent animationType="fade" onRequestClose={() => setOrderDialogVisible(false)}>
+          <View style={styles.modalOverlay}>
+            <View style={styles.orderDialog}>
+              <Pressable style={styles.dialogCloseButton} onPress={() => setOrderDialogVisible(false)} accessibilityLabel="Close place order dialog">
+                <X size={20} color={palette.text} />
+              </Pressable>
+              <Text style={styles.orderDialogTitle}>Place order</Text>
+              <Text style={styles.orderDialogCaption}>Enter the quantity and address where the farmer should deliver your {listing.crop_name}.</Text>
+              <FieldInput label={`Quantity to buy (${listing.unit})`} accessibilityLabel="Purchase quantity" value={quantity}
+                onChangeText={setQuantity} keyboardType="decimal-pad" />
+              <FieldInput label="Delivery address" accessibilityLabel="Delivery address" value={deliveryAddress}
+                onChangeText={setDeliveryAddress} maxLength={500} multiline numberOfLines={3} style={styles.addressInput} />
+              <Text style={supplyStyles.strong}>Total {formatPrice(totalMinor / 100)}</Text>
+              {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
+              <AppButton title="Place order" loading={purchase.isPending} onPress={submit} />
+            </View>
+          </View>
+        </Modal>
+      )}
     </>
   );
 }
@@ -278,6 +315,10 @@ const styles = StyleSheet.create({
   brandName: { color: palette.text, fontSize: 18, fontWeight: "900" },
   verified: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: palette.lightGreen, paddingHorizontal: 9, paddingVertical: 7, borderRadius: 14 },
   verifiedText: { color: palette.primaryDark, fontSize: 11, fontWeight: "800" },
+  headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  notificationButton: { width: 38, height: 38, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#E5EEE2" },
+  notificationBadge: { position: "absolute", top: -4, right: -4, minWidth: 17, height: 17, paddingHorizontal: 3, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: palette.danger },
+  notificationBadgeText: { color: "#FFFFFF", fontSize: 9, fontWeight: "900" },
   heroCard: { backgroundColor: "#176A3A", borderColor: "#176A3A", padding: 24, gap: 12, overflow: "hidden" },
   heroAccent: { width: 38, height: 38, borderRadius: 14, backgroundColor: "rgba(255,255,255,0.18)", alignItems: "center", justifyContent: "center" },
   heroEyebrow: { color: "#BCE9B7", fontSize: 11, fontWeight: "900", letterSpacing: 1.1 },
@@ -315,6 +356,12 @@ const styles = StyleSheet.create({
   ordersIcon: { width: 40, height: 40, borderRadius: 14, backgroundColor: palette.lightGreen, alignItems: "center", justifyContent: "center" },
   ordersTitle: { color: palette.text, fontWeight: "900", fontSize: 15 },
   ordersSubtitle: { color: palette.muted, fontSize: 12, marginTop: 2, fontWeight: "600" },
+  modalOverlay: { flex: 1, backgroundColor: "rgba(21, 36, 20, 0.42)", alignItems: "center", justifyContent: "center", padding: 18 },
+  orderDialog: { width: "100%", maxWidth: 430, borderRadius: 22, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: palette.border, paddingHorizontal: 18, paddingTop: 48, paddingBottom: 18, gap: 13 },
+  dialogCloseButton: { position: "absolute", top: 14, right: 14, width: 32, height: 32, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: palette.lightGreen },
+  orderDialogTitle: { color: palette.text, fontSize: 22, fontWeight: "900" },
+  orderDialogCaption: { color: palette.muted, fontWeight: "600", lineHeight: 20 },
+  addressInput: { minHeight: 72, textAlignVertical: "top" },
   profileHero: { backgroundColor: "#176A3A", borderColor: "#176A3A", flexDirection: "row", alignItems: "center", gap: 14 },
   profileAvatar: { width: 58, height: 58, borderRadius: 22, backgroundColor: "rgba(255,255,255,0.18)", alignItems: "center", justifyContent: "center" },
   profileHeroCopy: { flex: 1, gap: 3 },

@@ -14,7 +14,7 @@ export type ListingFields = {
 
 export type Listing = ListingFields & { id: string; version: number };
 export type ListingDetail = Listing & { image: string; farmer: { name: string; location: string } };
-export type PriceSuggestionRequest = Pick<ListingFields, "crop_name" | "variety" | "quality" | "quantity" | "unit"> & {
+export type PriceSuggestionRequest = Pick<ListingFields, "crop_name" | "variety" | "quality" | "quantity" | "unit" | "location"> & {
   farm_id: string;
 };
 export type PriceSuggestion = { price: number };

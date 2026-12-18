@@ -33,9 +33,14 @@ export function HomeScreen() {
         {/* <Pressable style={styles.iconButton} accessibilityLabel="Open menu">
           <Menu size={21} color={palette.text} />
         </Pressable> */}
-        <Pressable style={styles.iconButton} accessibilityLabel="Profile" onPress={() => router.push("/profile" as never)}>
-          <UserRound size={20} color={palette.text} />
-        </Pressable>
+        <View style={styles.topActions}>
+          <Pressable style={styles.iconButton} accessibilityLabel="Open advisory chat" onPress={() => router.push("/predict-crop" as never)}>
+            <MessageCircle size={20} color={palette.text} />
+          </Pressable>
+          <Pressable style={styles.iconButton} accessibilityLabel="Profile" onPress={() => router.push("/profile" as never)}>
+            <UserRound size={20} color={palette.text} />
+          </Pressable>
+        </View>
       </View>
 
       <View>
@@ -123,8 +128,9 @@ function QuickAction({ title, icon, onPress }: { title: string; icon: React.Reac
 const styles = StyleSheet.create({
   topBar: {
     flexDirection: "row",
-    justifyContent: "space-between",
+    justifyContent: "flex-end",
   },
+  topActions: { flexDirection: "row", gap: 10 },
   iconButton: {
     width: 44,
     height: 44,

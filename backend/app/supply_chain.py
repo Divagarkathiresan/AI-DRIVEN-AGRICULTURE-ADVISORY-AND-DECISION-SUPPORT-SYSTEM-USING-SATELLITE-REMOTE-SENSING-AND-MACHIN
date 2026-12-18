@@ -2,10 +2,12 @@
 
 import base64
 import binascii
+import logging
 import re
 from datetime import datetime, timezone
 from io import BytesIO
 from typing import Annotated, Literal
+from urllib.parse import urlencode
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -31,6 +33,7 @@ from .supply_chain_schemas import (
 )
 
 router = APIRouter(prefix="/supply-chain", tags=["supply chain"])
+logger = logging.getLogger("uvicorn.error")
 Farmer = Annotated[CurrentUser, Depends(require_farmer)]
 Buyer = Annotated[dict, Depends(require_buyer)]
 Account = Annotated[dict, Depends(get_account)]
@@ -116,25 +119,26 @@ def farm_market_location(farm: dict) -> tuple[str, str]:
 
 
 def mandi_records(commodity: str, state: str, district: str | None = None) -> list[dict]:
+    """Fetch every price record returned by the Dharun mandi endpoint."""
+    request_params = {
+        "commodity": commodity,
+        "state": state,
+        **({"district": district} if district else {}),
+    }
+    request_url = f"{MANDI_API_URL}?{urlencode(request_params)}"
+    logger.info("Mandi API request URL : %s", request_url)
     try:
-        response = requests.get(
-            MANDI_API_URL,
-            params={
-                "commodity": commodity,
-                "state": state,
-                **({"district": district} if district else {}),
-            },
-            timeout=8,
-        )
+        response = requests.get(request_url, timeout=30)
         response.raise_for_status()
         payload = response.json()
     except (ValueError, requests.RequestException) as error:
-        raise HTTPException(status_code=502, detail="Unable to retrieve current mandi prices. Please try again shortly.") from error
+        raise HTTPException(status_code=502, detail="Unable to retrieve mandi prices. Please try again shortly.") from error
+    logger.info("Mandi API response: status=%s payload=%s", response.status_code, payload)
     return payload.get("data", []) if isinstance(payload, dict) else []
 
 
 def average_modal_price(records: list[dict]) -> float | None:
-    """The Dharun API returns mandi modal prices in rupees per quintal."""
+    """Dharun returns modal_price in rupees per quintal."""
     prices = []
     for record in records:
         try:
@@ -155,13 +159,22 @@ def suggested_price(data: PriceSuggestionRequest, farmer: CurrentUser) -> float:
     unit_kg = UNIT_KILOGRAMS.get(data.unit.lower().replace(" ", ""))
     if unit_kg is None:
         raise HTTPException(status_code=422, detail="Mandi prices can be converted only to grams, kilograms, quintals, or tonnes.")
-    state, district = farm_market_location(farm)
-    # Average every modal_price returned by the mandi API. The district query
-    # is preferred; state data remains the fallback when it has no records.
+    state, farm_district = farm_market_location(farm)
+    # The listing's existing Location value represents the District sent to the
+    # price API. Keep the farm-derived value as a safe fallback for older calls.
+    district = data.location.strip() or farm_district
+    # Average every returned modal_price. District data is preferred; state
+    # data is only used if there are no district records.
     for location_district in (district, None):
-        average_per_quintal = average_modal_price(mandi_records(data.crop_name, state, location_district))
+        records = mandi_records(data.crop_name, state, location_district)
+        average_per_quintal = average_modal_price(records)
         if average_per_quintal is not None:
-            return round(average_per_quintal * unit_kg / 100, 2)
+            suggested_unit_price = round(average_per_quintal * unit_kg / 100, 2)
+            logger.info(
+                "Mandi price calculation: records=%s average_per_quintal=%s unit=%s suggested_price=%s",
+                len(records), average_per_quintal, data.unit, suggested_unit_price,
+            )
+            return suggested_unit_price
     raise HTTPException(status_code=404, detail="No current mandi price is available for this crop in the selected farm's district or state.")
 
 
@@ -205,6 +218,10 @@ def listing_response(document: dict):
 
 @router.post("/price-suggestion")
 def price_suggestion(data: PriceSuggestionRequest, farmer: Farmer):
+    logger.info(
+        "Price suggestion farmer input: farm_id=%s crop_name=%s variety=%s quality=%s quantity=%s unit=%s district=%s",
+        data.farm_id, data.crop_name, data.variety, data.quality, data.quantity, data.unit, data.location,
+    )
     return {"price": suggested_price(data, farmer)}
 
 

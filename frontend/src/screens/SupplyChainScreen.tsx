@@ -3,7 +3,7 @@ import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, Check, ChevronDown } from "lucide-react-native";
+import { ArrowRight, Bell, Check, ChevronDown, Package, Tractor } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, FieldInput, SectionHeader } from "@/components/ui";
@@ -17,12 +17,13 @@ import { useFarmerFarms } from "@/hooks/use-farmer-data";
 import { palette } from "@/theme/agriculture";
 
 type FarmerTab = "listings" | "orders" | "history";
+type ListingsView = "choose" | "yields";
 const farmerTabs: { value: FarmerTab; label: string }[] = [
   { value: "listings", label: "Listings" }, { value: "orders", label: "Incoming orders" }, { value: "history", label: "Sales history" },
 ];
 const textFields = [
   ["crop_name", "Farm yield"], ["variety", "Variety"], ["description", "Description"], ["quality", "Quality"],
-  ["unit", "Unit (e.g. kg)"], ["location", "Location"],
+  ["unit", "Unit (e.g. kg)"], ["location", "District"],
 ] as const;
 const listingFields = [
   ["variety", "Variety"], ["description", "Description"],
@@ -51,6 +52,7 @@ const emptyListing = {
 
 export function SupplyChainScreen() {
   const [tab, setTab] = useState<FarmerTab>("listings");
+  const [listingsView, setListingsView] = useState<ListingsView>("choose");
   const userId = useAppStore((state) => state.auth.userId);
   const notifications = useQuery({
     queryKey: [...supplyQuery(userId), "notifications"], queryFn: () => getOrderNotifications(), refetchInterval: 20_000,
@@ -59,16 +61,47 @@ export function SupplyChainScreen() {
   return (
     <AppScreen withNav>
       <View style={styles.topActions}>
-        <AppButton title="Farmer dashboard" variant="ghost" onPress={() => router.replace("/homepage")} />
         <Pressable style={styles.notificationButton} onPress={() => router.push("/notifications" as never)} accessibilityLabel="Open notifications">
           <Bell size={19} color={palette.text} />
           {unread > 0 && <View style={styles.notificationBadge}><Text style={styles.notificationBadgeText}>{unread > 9 ? "9+" : unread}</Text></View>}
         </Pressable>
       </View>
-      <SectionHeader title="Crop listings" caption="Create listings, manage availability, and follow incoming orders." />
-      <ChoiceRow value={tab} onChange={setTab} options={farmerTabs} />
-      {tab === "listings" ? <FarmerListings /> : <OrderList key={tab} farmer history={tab === "history"} />}
+      {listingsView === "choose" ? (
+        <ListingChoices onSellYields={() => setListingsView("yields")} />
+      ) : (
+        <>
+          <SectionHeader title="Sell yields" caption="Create listings, manage availability, and follow incoming orders." />
+          <ChoiceRow value={tab} onChange={setTab} options={farmerTabs} />
+          {tab === "listings" ? <FarmerListings /> : <OrderList key={tab} farmer history={tab === "history"} />}
+        </>
+      )}
     </AppScreen>
+  );
+}
+
+function ListingChoices({ onSellYields }: { onSellYields: () => void }) {
+  return (
+    <>
+      <SectionHeader title="Listings" caption="Choose what you would like to list." />
+      <View style={styles.listingChoiceGrid}>
+        <Card style={styles.listingChoiceCard}>
+          <View style={styles.listingChoiceIcon}><Tractor size={27} color={palette.primary} /></View>
+          <View style={styles.listingChoiceCopy}>
+            <Text style={styles.listingChoiceTitle}>Lend agri equipment</Text>
+            <Text style={styles.listingChoiceCaption}>Share tractors and farm tools with nearby farmers.</Text>
+          </View>
+          <Text style={styles.comingSoon}>Coming soon</Text>
+        </Card>
+        <Pressable style={styles.listingChoiceCard} onPress={onSellYields} accessibilityRole="button" accessibilityLabel="Sell yields">
+          <View style={styles.listingChoiceIcon}><Package size={27} color={palette.primary} /></View>
+          <View style={styles.listingChoiceCopy}>
+            <Text style={styles.listingChoiceTitle}>Sell yields</Text>
+            <Text style={styles.listingChoiceCaption}>Create and manage listings for your harvested crops.</Text>
+          </View>
+          <View style={styles.openChoice}><Text style={styles.openChoiceText}>Open</Text><ArrowRight size={17} color="#FFFFFF" /></View>
+        </Pressable>
+      </View>
+    </>
   );
 }
 
@@ -167,8 +200,8 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
     mutationFn: () => {
       const stock = parseAmount(quantity, 3);
       if (!selectedFarmId) throw new Error("Choose the farm yield before requesting a price suggestion.");
-      if (!fields.crop_name.trim() || !fields.unit.trim() || !fields.quality.trim() || !Number.isFinite(stock) || stock <= 0) {
-        throw new Error("Choose a farm yield and enter quality, unit, and total stock before requesting a price suggestion.");
+      if (!fields.crop_name.trim() || !fields.unit.trim() || !fields.quality.trim() || !fields.location.trim() || !Number.isFinite(stock) || stock <= 0) {
+        throw new Error("Choose a farm yield and enter quality, district, unit, and total stock before requesting a price suggestion.");
       }
       return suggestListingPrice({
         farm_id: selectedFarmId,
@@ -177,6 +210,7 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
         quality: fields.quality.trim(),
         quantity: stock,
         unit: fields.unit.trim(),
+        location: fields.location.trim(),
       });
     },
     onSuccess: (result) => {
@@ -243,7 +277,7 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
       ))}
       <DropdownField label="Unit" value={fields.unit} placeholder="Choose selling unit" options={sellingUnitOptions}
         onChange={(unit) => { setFields({ ...fields, unit }); setSuggestion(undefined); }} />
-      <FieldInput label="Location" accessibilityLabel="Location" value={fields.location} maxLength={120}
+      <FieldInput label="District" accessibilityLabel="District" value={fields.location} maxLength={120}
         onChangeText={(location) => setFields({ ...fields, location })} />
       <FieldInput label="Total stock" accessibilityLabel="Total stock" value={quantity} onChangeText={(value) => { setQuantity(value); setSuggestion(undefined); }} keyboardType="decimal-pad" />
       <View style={styles.priceRow}>
@@ -296,10 +330,19 @@ function DropdownField({ label, value, placeholder, options, onChange, disabled 
 }
 
 const styles = StyleSheet.create({
-  topActions: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  topActions: { flexDirection: "row", justifyContent: "flex-end", alignItems: "center", marginTop: -62 },
   notificationButton: { width: 42, height: 42, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: palette.border },
   notificationBadge: { position: "absolute", top: -4, right: -4, minWidth: 17, height: 17, paddingHorizontal: 3, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: palette.danger },
   notificationBadgeText: { color: "#FFFFFF", fontSize: 9, fontWeight: "900" },
+  listingChoiceGrid: { gap: 14 },
+  listingChoiceCard: { gap: 13, padding: 18, borderWidth: 1, borderColor: "#DDEEDD", borderRadius: 24, backgroundColor: "#FFFFFF" },
+  listingChoiceIcon: { width: 54, height: 54, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: palette.lightGreen },
+  listingChoiceCopy: { gap: 5 },
+  listingChoiceTitle: { color: palette.text, fontSize: 19, fontWeight: "900" },
+  listingChoiceCaption: { color: palette.muted, fontSize: 13, lineHeight: 19, fontWeight: "600" },
+  comingSoon: { alignSelf: "flex-start", color: palette.primaryDark, backgroundColor: palette.lightGreen, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6, fontSize: 12, fontWeight: "800" },
+  openChoice: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: palette.primary, borderRadius: 999, paddingHorizontal: 13, paddingVertical: 8 },
+  openChoiceText: { color: "#FFFFFF", fontSize: 12, fontWeight: "900" },
   helperText: { color: palette.muted, fontSize: 12, lineHeight: 18, marginTop: -4 },
   priceRow: { flexDirection: "row", alignItems: "flex-end", gap: 10 },
   priceField: { flex: 1 },

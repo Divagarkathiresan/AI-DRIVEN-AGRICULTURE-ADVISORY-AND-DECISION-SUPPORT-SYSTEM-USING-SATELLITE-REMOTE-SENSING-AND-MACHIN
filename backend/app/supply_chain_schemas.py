@@ -54,6 +54,7 @@ class PriceSuggestionRequest(BaseModel):
     quality: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
     quantity: Annotated[Decimal, Field(gt=0, le=MAX_QUANTITY, decimal_places=3)]
     unit: ShortText
+    location: ShortText
 
 
 class OrderCreate(BaseModel):

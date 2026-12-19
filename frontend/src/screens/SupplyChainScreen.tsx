@@ -3,7 +3,7 @@ import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Bell, Check, ChevronDown, Package, Tractor } from "lucide-react-native";
+import { ArrowRight, Bell, Check, ChevronDown, Package, Search, Tractor } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, FieldInput, SectionHeader } from "@/components/ui";
@@ -11,13 +11,13 @@ import { useToast } from "@/components/toast";
 import {
   ChoiceRow, LoadState, OrderList, PageControls, formatPrice, parseAmount, supplyQuery, supplyStyles,
 } from "@/components/supply-chain/shared";
-import { createListing, getListings, getOrderNotifications, removeListing, suggestListingPrice, updateListing, type Listing, type ListingFields, type PriceSuggestion } from "@/services/api/supplyChain";
+import { browseEquipmentListings, createEquipmentListing, createListing, getEquipmentListings, getListings, getOrderNotifications, lendEquipmentListing, removeListing, revokeEquipmentListing, suggestListingPrice, updateListing, type EquipmentFields, type EquipmentListing, type Listing, type ListingFields, type PriceSuggestion } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
 import { useFarmerFarms } from "@/hooks/use-farmer-data";
 import { palette } from "@/theme/agriculture";
 
 type FarmerTab = "listings" | "orders" | "history";
-type ListingsView = "choose" | "yields";
+type ListingsView = "browse-equipment" | "choose" | "equipment" | "yields";
 const farmerTabs: { value: FarmerTab; label: string }[] = [
   { value: "listings", label: "Listings" }, { value: "orders", label: "Incoming orders" }, { value: "history", label: "Sales history" },
 ];
@@ -49,6 +49,8 @@ const normalizeSellingUnit = (unit: string) => {
 const emptyListing = {
   crop_name: "", variety: "", description: "", quality: "", unit: "", location: "", quantity: 0, price: 0, available: true,
 };
+const emptyEquipment: EquipmentFields = { equipment_type: "", price: 0, rental_unit: "day", location: "" };
+const rentalUnitOptions = [{ value: "hour", label: "Per hour" }, { value: "day", label: "Per day" }] as const;
 
 export function SupplyChainScreen() {
   const [tab, setTab] = useState<FarmerTab>("listings");
@@ -67,7 +69,13 @@ export function SupplyChainScreen() {
         </Pressable>
       </View>
       {listingsView === "choose" ? (
-        <ListingChoices onSellYields={() => setListingsView("yields")} />
+        <ListingChoices onBrowseEquipment={() => setListingsView("browse-equipment")} onLendEquipment={() => setListingsView("equipment")} onSellYields={() => setListingsView("yields")} />
+      ) : listingsView === "equipment" ? (
+        <>
+          <EquipmentLending />
+        </>
+      ) : listingsView === "browse-equipment" ? (
+        <EquipmentBrowse />
       ) : (
         <>
           <SectionHeader title="Sell yields" caption="Create listings, manage availability, and follow incoming orders." />
@@ -79,19 +87,27 @@ export function SupplyChainScreen() {
   );
 }
 
-function ListingChoices({ onSellYields }: { onSellYields: () => void }) {
+function ListingChoices({ onBrowseEquipment, onLendEquipment, onSellYields }: { onBrowseEquipment: () => void; onLendEquipment: () => void; onSellYields: () => void }) {
   return (
     <>
       <SectionHeader title="Listings" caption="Choose what you would like to list." />
       <View style={styles.listingChoiceGrid}>
-        <Card style={styles.listingChoiceCard}>
+        <Pressable style={styles.listingChoiceCard} onPress={onLendEquipment} accessibilityRole="button" accessibilityLabel="Lend agri equipment">
           <View style={styles.listingChoiceIcon}><Tractor size={27} color={palette.primary} /></View>
           <View style={styles.listingChoiceCopy}>
             <Text style={styles.listingChoiceTitle}>Lend agri equipment</Text>
             <Text style={styles.listingChoiceCaption}>Share tractors and farm tools with nearby farmers.</Text>
           </View>
-          <Text style={styles.comingSoon}>Coming soon</Text>
-        </Card>
+          <View style={styles.openChoice}><Text style={styles.openChoiceText}>Open</Text><ArrowRight size={17} color="#FFFFFF" /></View>
+        </Pressable>
+        <Pressable style={styles.listingChoiceCard} onPress={onBrowseEquipment} accessibilityRole="button" accessibilityLabel="Browse agri equipment">
+          <View style={styles.listingChoiceIcon}><Search size={27} color={palette.primary} /></View>
+          <View style={styles.listingChoiceCopy}>
+            <Text style={styles.listingChoiceTitle}>Find agri equipment</Text>
+            <Text style={styles.listingChoiceCaption}>Browse active equipment offered by other farmers.</Text>
+          </View>
+          <View style={styles.openChoice}><Text style={styles.openChoiceText}>Browse</Text><ArrowRight size={17} color="#FFFFFF" /></View>
+        </Pressable>
         <Pressable style={styles.listingChoiceCard} onPress={onSellYields} accessibilityRole="button" accessibilityLabel="Sell yields">
           <View style={styles.listingChoiceIcon}><Package size={27} color={palette.primary} /></View>
           <View style={styles.listingChoiceCopy}>
@@ -101,6 +117,163 @@ function ListingChoices({ onSellYields }: { onSellYields: () => void }) {
           <View style={styles.openChoice}><Text style={styles.openChoiceText}>Open</Text><ArrowRight size={17} color="#FFFFFF" /></View>
         </Pressable>
       </View>
+    </>
+  );
+}
+
+function EquipmentLending() {
+  const userId = useAppStore((state) => state.auth.userId);
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [fields, setFields] = useState<EquipmentFields>(emptyEquipment);
+  const [price, setPrice] = useState("");
+  const [images, setImages] = useState<{ uri: string; base64: string }[]>([]);
+  const [error, setError] = useState("");
+  const equipment = useQuery({ queryKey: [...supplyQuery(userId), "equipment"], queryFn: getEquipmentListings });
+  const lend = useMutation({
+    mutationFn: () => createEquipmentListing({ ...fields, price: parseAmount(price, 2), images: images.map((image) => image.base64) }),
+    onSuccess: () => {
+      setFields(emptyEquipment);
+      setPrice("");
+      setImages([]);
+      setError("");
+      toast.show("Equipment is available for lending.", "success");
+    },
+    onError: (failure) => setError(failure.message),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: [...supplyQuery(userId), "equipment"] }),
+  });
+  const revoke = useMutation({
+    mutationFn: revokeEquipmentListing,
+    onSuccess: () => toast.show("Equipment lending revoked.", "success"),
+    onError: (failure) => toast.show(failure.message, "error"),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: [...supplyQuery(userId), "equipment"] }),
+  });
+
+  const pickEquipmentImages = async () => {
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], allowsMultipleSelection: true, selectionLimit: 5 - images.length, base64: true, quality: 0.75 });
+      if (result.canceled) return;
+      const selected = result.assets.map((asset) => ({ uri: asset.uri, base64: asset.base64 || "", width: asset.width, height: asset.height }));
+      if (selected.some((asset) => !asset.base64 || asset.base64.length > 4 * Math.ceil((2 * 1024 * 1024) / 3) || asset.width * asset.height > 12_000_000)) {
+        setError("Each photo must be a JPEG, PNG, or WebP image up to 2 MB and 12 megapixels.");
+        return;
+      }
+      setImages((current) => [...current, ...selected.map(({ uri, base64 }) => ({ uri, base64 }))].slice(0, 5));
+      setError("");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Unable to select equipment photos.");
+    }
+  };
+
+  const submit = () => {
+    const amount = parseAmount(price, 2);
+    if (!fields.equipment_type.trim() || !fields.location.trim()) return setError("Equipment type and location are required.");
+    if (!Number.isFinite(amount) || amount <= 0) return setError("Enter a positive rental price with up to 2 decimal places.");
+    if (!images.length) return setError("Add at least one equipment photo.");
+    setError("");
+    lend.mutate();
+  };
+
+  return (
+    <>
+      <Card style={supplyStyles.card}>
+        <SectionHeader title="Lend agri equipment" caption="Add equipment that nearby farmers can rent." />
+        <FieldInput label="Equipment type" accessibilityLabel="Equipment type" value={fields.equipment_type} maxLength={120}
+          onChangeText={(equipment_type) => setFields({ ...fields, equipment_type })} />
+        <FieldInput label="Rental price (INR)" accessibilityLabel="Rental price" value={price} keyboardType="decimal-pad" onChangeText={setPrice} />
+        <DropdownField label="Rental period" value={fields.rental_unit} placeholder="Choose rental period" options={rentalUnitOptions}
+          onChange={(rental_unit) => setFields({ ...fields, rental_unit: rental_unit as EquipmentFields["rental_unit"] })} />
+        <FieldInput label="Location" accessibilityLabel="Equipment location" value={fields.location} multiline numberOfLines={4} maxLength={120}
+          style={styles.locationTextArea} onChangeText={(location) => setFields({ ...fields, location })} />
+        {!!images.length && <View style={styles.equipmentImages}>
+          {images.map((image, index) => <Pressable key={image.uri} onPress={() => setImages((current) => current.filter((_, imageIndex) => imageIndex !== index))} accessibilityLabel={`Remove equipment photo ${index + 1}`}>
+            <Image source={{ uri: image.uri }} style={styles.equipmentImage} />
+          </Pressable>)}
+        </View>}
+        <AppButton title={images.length ? `Add more photos (${images.length}/5)` : "Add equipment photos"} variant="secondary" onPress={pickEquipmentImages} />
+        {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
+        <AppButton title="Lend equipment" loading={lend.isPending} onPress={submit} />
+      </Card>
+      <SectionHeader title="Your equipment" caption="Active equipment can be revoked at any time." />
+      <LoadState loading={equipment.isPending} error={equipment.error} retry={() => equipment.refetch()}>
+        {equipment.data?.items.length === 0 && <Text style={supplyStyles.info}>You have not added any equipment yet.</Text>}
+        {equipment.data?.items.map((item) => (
+          <Card key={item.id} style={[supplyStyles.card, item.status === "lent" && styles.lentEquipmentCard]}>
+            <SectionHeader title={item.equipment_type} caption={item.location} />
+            <View style={styles.equipmentImages}>
+              {item.images.map((image, index) => <Image key={`${item.id}-${index}`} source={{ uri: image }} style={styles.equipmentImage} accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />)}
+            </View>
+            <Text style={supplyStyles.strong}>{formatPrice(item.price)} per {item.rental_unit}</Text>
+            <Text style={[supplyStyles.info, item.status === "lent" && styles.lentEquipmentText]}>{item.status === "lent" ? "Lent" : item.active ? "Available for lending" : "Lending revoked"}</Text>
+            {item.active && <AppButton title="Revoke" variant="ghost" loading={revoke.isPending} onPress={() => revoke.mutate(item.id)} />}
+          </Card>
+        ))}
+      </LoadState>
+    </>
+  );
+}
+
+function EquipmentBrowse() {
+  const userId = useAppStore((state) => state.auth.userId);
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [draft, setDraft] = useState({ equipment_type: "", location: "" });
+  const [filters, setFilters] = useState(draft);
+  const [selected, setSelected] = useState<EquipmentListing>();
+  const equipment = useQuery({
+    queryKey: [...supplyQuery(userId), "equipment-available", filters],
+    queryFn: () => browseEquipmentListings(filters),
+  });
+  const lend = useMutation({
+    mutationFn: lendEquipmentListing,
+    onSuccess: () => {
+      setSelected(undefined);
+      toast.show("Equipment marked as lent.", "success");
+    },
+    onError: (failure) => toast.show(failure.message, "error"),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: [...supplyQuery(userId), "equipment-available"] }),
+  });
+
+  if (selected) {
+    return (
+      <Card style={supplyStyles.card}>
+        <SectionHeader title={selected.equipment_type} caption={`${selected.location} · Offered by ${selected.farmer_name || "Farmer"}`} />
+        <View style={styles.equipmentDetailImages}>
+          {selected.images.map((image, index) => <Image key={`${selected.id}-${index}`} source={{ uri: image }} style={styles.equipmentDetailImage} accessibilityLabel={`${selected.equipment_type} photo ${index + 1}`} />)}
+        </View>
+        <Text style={supplyStyles.strong}>{formatPrice(selected.price)} per {selected.rental_unit}</Text>
+        <AppButton title="Lend equipment" loading={lend.isPending} onPress={() => lend.mutate(selected.id)} />
+        <AppButton title="Back to equipment" variant="ghost" onPress={() => setSelected(undefined)} />
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <SectionHeader title="Find agri equipment" caption="Browse active equipment offered by other farmers." />
+      <Card style={supplyStyles.card}>
+        <FieldInput label="Equipment type" accessibilityLabel="Filter by equipment type" value={draft.equipment_type} maxLength={120}
+          onChangeText={(equipment_type) => setDraft({ ...draft, equipment_type })} />
+        <FieldInput label="Location" accessibilityLabel="Filter by location" value={draft.location} maxLength={120}
+          onChangeText={(location) => setDraft({ ...draft, location })} />
+        <View style={supplyStyles.row}>
+          <AppButton title="Apply filters" variant="secondary" onPress={() => setFilters({ equipment_type: draft.equipment_type.trim(), location: draft.location.trim() })} />
+          <AppButton title="Clear" variant="ghost" onPress={() => { const empty = { equipment_type: "", location: "" }; setDraft(empty); setFilters(empty); }} />
+        </View>
+      </Card>
+      <LoadState loading={equipment.isPending} error={equipment.error} retry={() => equipment.refetch()}>
+        {equipment.data?.items.length === 0 && <Text style={supplyStyles.info}>No equipment is available for these filters.</Text>}
+        {equipment.data?.items.map((item) => (
+          <Pressable key={item.id} style={supplyStyles.card} onPress={() => setSelected(item)} accessibilityRole="button" accessibilityLabel={`View ${item.equipment_type}`}>
+            <SectionHeader title={item.equipment_type} caption={`${item.location} · Offered by ${item.farmer_name || "Farmer"}`} />
+            <View style={styles.equipmentImages}>
+              {item.images.map((image, index) => <Image key={`${item.id}-${index}`} source={{ uri: image }} style={styles.equipmentImage} accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />)}
+            </View>
+            <Text style={supplyStyles.strong}>{formatPrice(item.price)} per {item.rental_unit}</Text>
+            <Text style={styles.viewEquipmentText}>View equipment</Text>
+          </Pressable>
+        ))}
+      </LoadState>
     </>
   );
 }
@@ -350,6 +523,14 @@ const styles = StyleSheet.create({
   suggestionRow: { gap: 9, padding: 12, borderRadius: 16, backgroundColor: palette.lightGreen },
   suggestionText: { color: palette.primaryDark, fontWeight: "800", fontSize: 14 },
   useSuggestionButton: { alignSelf: "flex-start", minHeight: 42, paddingHorizontal: 14 },
+  equipmentImages: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  equipmentImage: { width: 82, height: 82, borderRadius: 14, backgroundColor: palette.lightGreen },
+  equipmentDetailImages: { gap: 12 },
+  equipmentDetailImage: { width: "100%", height: 220, borderRadius: 18, backgroundColor: palette.lightGreen },
+  lentEquipmentCard: { borderColor: palette.danger, borderWidth: 2 },
+  lentEquipmentText: { color: palette.danger, fontWeight: "900" },
+  viewEquipmentText: { color: palette.primary, fontWeight: "900", fontSize: 13 },
+  locationTextArea: { minHeight: 92, textAlignVertical: "top" },
   dropdownWrap: { gap: 7 },
   dropdownLabel: { color: palette.text, fontWeight: "700", fontSize: 14 },
   dropdownButton: { minHeight: 54, borderWidth: 1, borderColor: palette.border, borderRadius: 20, backgroundColor: "#FFFFFF", paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },

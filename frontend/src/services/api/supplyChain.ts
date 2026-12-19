@@ -18,6 +18,21 @@ export type PriceSuggestionRequest = Pick<ListingFields, "crop_name" | "variety"
   farm_id: string;
 };
 export type PriceSuggestion = { price: number };
+export type EquipmentFields = {
+  equipment_type: string;
+  price: number;
+  rental_unit: "hour" | "day";
+  location: string;
+};
+export type EquipmentListing = EquipmentFields & {
+  id: string;
+  active: boolean;
+  status: "available" | "lent" | "revoked";
+  images: string[];
+  created_at: string;
+  updated_at: string;
+  farmer_name?: string;
+};
 export type Profile = { name: string; phone: string; location: string };
 export type OrderStatus = "Pending" | "Accepted" | "Processing" | "Completed" | "Rejected" | "Cancelled";
 export type OrderNotification = {
@@ -79,6 +94,21 @@ export const removeListing = async (id: string) => apiClient.delete(`${base}/lis
 
 export const suggestListingPrice = async (payload: PriceSuggestionRequest) =>
   (await apiClient.post<PriceSuggestion>(`${base}/price-suggestion`, payload)).data;
+
+export const getEquipmentListings = async () =>
+  (await apiClient.get<{ items: EquipmentListing[] }>(`${base}/equipment`)).data;
+
+export const createEquipmentListing = async (payload: EquipmentFields & { images: string[] }) =>
+  (await apiClient.post<EquipmentListing>(`${base}/equipment`, payload)).data;
+
+export const revokeEquipmentListing = async (id: string) =>
+  (await apiClient.patch<EquipmentListing>(`${base}/equipment/${id}/revoke`)).data;
+
+export const lendEquipmentListing = async (id: string) =>
+  (await apiClient.patch<EquipmentListing>(`${base}/equipment/${id}/lend`)).data;
+
+export const browseEquipmentListings = async (filters: { equipment_type: string; location: string }) =>
+  (await apiClient.get<{ items: EquipmentListing[] }>(`${base}/equipment/available`, { params: filters })).data;
 
 export const browseListings = async (filters: Filters, page: number) => {
   const params = { ...filters, min_price: filters.min_price || undefined, max_price: filters.max_price || undefined, page };

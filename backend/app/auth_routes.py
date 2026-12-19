@@ -25,6 +25,7 @@ MAX_OTP_ATTEMPTS = 5
 LOCAL_TEST_OTP = "123456"
 LOCAL_TEST_ACCOUNTS = {
     "+911234567890": ("farmer", "Test Farmer"),
+    "+911234567892": ("farmer", "Arjun"),
     "+911234567891": ("buyer", "Test Buyer"),
 }
 

@@ -18,6 +18,7 @@ JWT_ALGORITHM = "HS256"
 bearer_scheme = HTTPBearer(auto_error=False)
 LOCAL_TEST_PHONE_ROLES = {
     "+911234567890": "farmer",
+    "+911234567892": "farmer",
     "+911234567891": "buyer",
 }
 

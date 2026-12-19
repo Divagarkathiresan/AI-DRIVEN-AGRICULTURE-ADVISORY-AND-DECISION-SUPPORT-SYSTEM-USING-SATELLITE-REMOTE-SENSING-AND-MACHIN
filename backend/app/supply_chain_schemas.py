@@ -57,6 +57,18 @@ class PriceSuggestionRequest(BaseModel):
     location: ShortText
 
 
+class EquipmentCreate(BaseModel):
+    """A farmer-owned agricultural equipment rental listing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    equipment_type: ShortText
+    price: Price
+    rental_unit: Literal["hour", "day"]
+    location: ShortText
+    images: Annotated[list[ImagePayload], Field(min_length=1, max_length=5)]
+
+
 class OrderCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

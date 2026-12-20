@@ -1,6 +1,7 @@
 """Supply chain request validation and fixed-precision scales."""
 
 from decimal import Decimal
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -66,6 +67,8 @@ class EquipmentCreate(BaseModel):
     price: Price
     rental_unit: Literal["hour", "day"]
     location: ShortText
+    start_at: datetime
+    end_at: datetime
     images: Annotated[list[ImagePayload], Field(min_length=1, max_length=5)]
 
 

@@ -23,6 +23,8 @@ export type EquipmentFields = {
   price: number;
   rental_unit: "hour" | "day";
   location: string;
+  start_at: string;
+  end_at: string;
 };
 export type EquipmentListing = EquipmentFields & {
   id: string;
@@ -98,6 +100,9 @@ export const suggestListingPrice = async (payload: PriceSuggestionRequest) =>
 export const getEquipmentListings = async () =>
   (await apiClient.get<{ items: EquipmentListing[] }>(`${base}/equipment`)).data;
 
+export const getEquipmentLentToMe = async () =>
+  (await apiClient.get<{ items: EquipmentListing[] }>(`${base}/equipment/lent-to-me`)).data;
+
 export const createEquipmentListing = async (payload: EquipmentFields & { images: string[] }) =>
   (await apiClient.post<EquipmentListing>(`${base}/equipment`, payload)).data;
 
@@ -106,6 +111,9 @@ export const revokeEquipmentListing = async (id: string) =>
 
 export const lendEquipmentListing = async (id: string) =>
   (await apiClient.patch<EquipmentListing>(`${base}/equipment/${id}/lend`)).data;
+
+export const removeAllEquipmentListings = async () =>
+  (await apiClient.delete<{ deleted: number }>(`${base}/equipment`)).data;
 
 export const browseEquipmentListings = async (filters: { equipment_type: string; location: string }) =>
   (await apiClient.get<{ items: EquipmentListing[] }>(`${base}/equipment/available`, { params: filters })).data;

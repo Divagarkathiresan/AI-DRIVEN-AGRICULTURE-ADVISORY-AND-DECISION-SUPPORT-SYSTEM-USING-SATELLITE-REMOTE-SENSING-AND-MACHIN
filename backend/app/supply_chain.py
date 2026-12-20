@@ -224,12 +224,23 @@ def equipment_response(document: dict):
         "price": document["price_minor"] / PRICE_SCALE,
         "rental_unit": document["rental_unit"],
         "location": document["location"],
+        "start_at": document.get("start_at"),
+        "end_at": document.get("end_at"),
         "active": document["active"],
         "status": document.get("status", "available" if document["active"] else "revoked"),
         "created_at": document["created_at"],
         "updated_at": document["updated_at"],
         "images": [f"data:image/jpeg;base64,{base64.b64encode(image).decode('ascii')}" for image in document["images"]],
     }
+
+
+def release_expired_equipment():
+    """Make lent equipment available again once the owner's booking window ends."""
+    now = datetime.now(timezone.utc)
+    db.equipment_listings.update_many(
+        {"status": "lent", "end_at": {"$lte": now}},
+        {"$set": {"active": True, "status": "available", "updated_at": now}, "$unset": {"lent_to": ""}},
+    )
 
 
 @router.post("/price-suggestion")
@@ -243,6 +254,8 @@ def price_suggestion(data: PriceSuggestionRequest, farmer: Farmer):
 
 @router.post("/equipment", status_code=201)
 def create_equipment_listing(data: EquipmentCreate, farmer: Farmer):
+    if data.end_at <= data.start_at:
+        raise HTTPException(status_code=422, detail="The equipment end time must be after its start time.")
     now = datetime.now(timezone.utc)
     equipment = {
         "farmer_id": farmer.user_id,
@@ -250,6 +263,8 @@ def create_equipment_listing(data: EquipmentCreate, farmer: Farmer):
         "price_minor": int(data.price * PRICE_SCALE),
         "rental_unit": data.rental_unit,
         "location": data.location,
+        "start_at": data.start_at,
+        "end_at": data.end_at,
         "images": [normalize_image(image) for image in data.images],
         "active": True,
         "status": "available",
@@ -262,6 +277,7 @@ def create_equipment_listing(data: EquipmentCreate, farmer: Farmer):
 
 @router.get("/equipment")
 def farmer_equipment_listings(farmer: Farmer):
+    release_expired_equipment()
     equipment = db.equipment_listings.find({"farmer_id": farmer.user_id}).sort([("created_at", -1), ("_id", -1)])
     return {"items": [equipment_response(item) for item in equipment]}
 
@@ -272,6 +288,7 @@ def available_equipment_listings(
     equipment_type: Annotated[str, Query(max_length=120)] = "",
     location: Annotated[str, Query(max_length=120)] = "",
 ):
+    release_expired_equipment()
     query = {"farmer_id": {"$ne": farmer.user_id}, "active": True}
     for field, value in (("equipment_type", equipment_type), ("location", location)):
         if value.strip():
@@ -284,8 +301,23 @@ def available_equipment_listings(
     return {"items": items}
 
 
+@router.get("/equipment/lent-to-me")
+def equipment_lent_to_farmer(farmer: Farmer):
+    """Return equipment that another farmer has currently lent to this farmer."""
+    release_expired_equipment()
+    equipment = db.equipment_listings.find(
+        {"lent_to": farmer.user_id, "status": "lent"}
+    ).sort([("updated_at", -1), ("_id", -1)])
+    items = []
+    for item in equipment:
+        owner = db.users_collection.find_one({"_id": object_id(item["farmer_id"])}, {"name": 1})
+        items.append({**equipment_response(item), "farmer_name": (owner or {}).get("name", "Farmer")})
+    return {"items": items}
+
+
 @router.patch("/equipment/{equipment_id}/lend")
 def lend_equipment_listing(equipment_id: str, farmer: Farmer):
+    release_expired_equipment()
     equipment_id_value = object_id(equipment_id)
     equipment = db.equipment_listings.find_one({"_id": equipment_id_value})
     if not equipment:
@@ -293,7 +325,7 @@ def lend_equipment_listing(equipment_id: str, farmer: Farmer):
     if equipment["farmer_id"] == farmer.user_id:
         raise HTTPException(status_code=403, detail="You cannot lend your own equipment.")
     lent = db.equipment_listings.find_one_and_update(
-        {"_id": equipment_id_value, "active": True},
+        {"_id": equipment_id_value, "active": True, "end_at": {"$gt": datetime.now(timezone.utc)}},
         {"$set": {
             "active": False, "status": "lent", "lent_to": farmer.user_id,
             "updated_at": datetime.now(timezone.utc),
@@ -315,6 +347,13 @@ def revoke_equipment_listing(equipment_id: str, farmer: Farmer):
     if not equipment:
         raise HTTPException(status_code=404, detail="Active equipment listing not found.")
     return equipment_response(equipment)
+
+
+@router.delete("/equipment", status_code=200)
+def remove_all_equipment_listings(farmer: Farmer):
+    """Permanently remove every equipment listing owned by the current farmer."""
+    result = db.equipment_listings.delete_many({"farmer_id": farmer.user_id})
+    return {"deleted": result.deleted_count}
 
 
 def order_response(document: dict):

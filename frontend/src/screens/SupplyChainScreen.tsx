@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { type ReactNode, useMemo, useState } from "react";
+import { Image, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Bell, Check, ChevronDown, Package, Search, Tractor } from "lucide-react-native";
+import { ArrowRight, Bell, CalendarDays, Check, ChevronDown, Clock3, MapPin, Package, Search, Tractor } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, FieldInput, SectionHeader } from "@/components/ui";
@@ -11,7 +11,7 @@ import { useToast } from "@/components/toast";
 import {
   ChoiceRow, LoadState, OrderList, PageControls, formatPrice, parseAmount, supplyQuery, supplyStyles,
 } from "@/components/supply-chain/shared";
-import { browseEquipmentListings, createEquipmentListing, createListing, getEquipmentListings, getListings, getOrderNotifications, lendEquipmentListing, removeListing, revokeEquipmentListing, suggestListingPrice, updateListing, type EquipmentFields, type EquipmentListing, type Listing, type ListingFields, type PriceSuggestion } from "@/services/api/supplyChain";
+import { browseEquipmentListings, createEquipmentListing, createListing, getEquipmentLentToMe, getEquipmentListings, getListings, getOrderNotifications, lendEquipmentListing, removeAllEquipmentListings, removeListing, revokeEquipmentListing, suggestListingPrice, updateListing, type EquipmentFields, type EquipmentListing, type Listing, type ListingFields, type PriceSuggestion } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
 import { useFarmerFarms } from "@/hooks/use-farmer-data";
 import { palette } from "@/theme/agriculture";
@@ -49,8 +49,58 @@ const normalizeSellingUnit = (unit: string) => {
 const emptyListing = {
   crop_name: "", variety: "", description: "", quality: "", unit: "", location: "", quantity: 0, price: 0, available: true,
 };
-const emptyEquipment: EquipmentFields = { equipment_type: "", price: 0, rental_unit: "day", location: "" };
+const emptyEquipment: EquipmentFields = { equipment_type: "", price: 0, rental_unit: "day", location: "", start_at: "", end_at: "" };
 const rentalUnitOptions = [{ value: "hour", label: "Per hour" }, { value: "day", label: "Per day" }] as const;
+type EquipmentFilter = "all" | "revoked" | "completed";
+const equipmentFilterOptions: { value: EquipmentFilter; label: string }[] = [
+  { value: "all", label: "All lends" }, { value: "revoked", label: "Revoked" }, { value: "completed", label: "Completed" },
+];
+
+const dateValue = (date: Date) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
+const bookingDateOptions = () => Array.from({ length: 31 }, (_, index) => {
+  const date = new Date();
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() + index);
+  return { value: dateValue(date), label: date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) };
+});
+
+const bookingTimeOptions = Array.from({ length: 48 }, (_, index) => {
+  const hours = Math.floor(index / 2);
+  const minutes = index % 2 ? 30 : 0;
+  const value = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+  return { value, label: new Date(2000, 0, 1, hours, minutes).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }) };
+});
+
+const formatEquipmentWindow = (item: Pick<EquipmentListing, "start_at" | "end_at" | "rental_unit">) => {
+  if (!item.start_at || !item.end_at) return "Schedule not set";
+  const start = new Date(item.start_at);
+  const end = new Date(item.end_at);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return "Schedule not set";
+  const date = (value: Date) => value.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  if (item.rental_unit === "hour") {
+    const time = (value: Date) => value.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+    return `${date(start)} · ${time(start)} – ${time(end)}`;
+  }
+  return `${date(start)} – ${date(end)}`;
+};
+
+const isCompletedEquipment = (item: EquipmentListing) =>
+  item.status === "available" && !!item.end_at && !Number.isNaN(Date.parse(item.end_at)) && Date.parse(item.end_at) <= Date.now();
+
+const openEquipmentLocation = async (location: string, toast: ReturnType<typeof useToast>) => {
+  const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location)}`;
+  try {
+    await Linking.openURL(url);
+  } catch {
+    toast.show("Unable to open this location in Google Maps.", "error");
+  }
+};
 
 export function SupplyChainScreen() {
   const [tab, setTab] = useState<FarmerTab>("listings");
@@ -129,9 +179,20 @@ function EquipmentLending() {
   const [price, setPrice] = useState("");
   const [images, setImages] = useState<{ uri: string; base64: string }[]>([]);
   const [error, setError] = useState("");
-  const equipment = useQuery({ queryKey: [...supplyQuery(userId), "equipment"], queryFn: getEquipmentListings });
+  const dates = useMemo(() => bookingDateOptions(), []);
+  const [bookingDate, setBookingDate] = useState(() => dateValue(new Date()));
+  const [startTime, setStartTime] = useState("09:00");
+  const [endTime, setEndTime] = useState("10:00");
+  const [startDate, setStartDate] = useState(() => dateValue(new Date()));
+  const [endDate, setEndDate] = useState(() => dateValue(new Date(Date.now() + 24 * 60 * 60 * 1000)));
+  const [equipmentFilter, setEquipmentFilter] = useState<EquipmentFilter>("all");
+  const equipment = useQuery({ queryKey: [...supplyQuery(userId), "equipment"], queryFn: getEquipmentListings, refetchInterval: 30_000 });
   const lend = useMutation({
-    mutationFn: () => createEquipmentListing({ ...fields, price: parseAmount(price, 2), images: images.map((image) => image.base64) }),
+    mutationFn: () => {
+      const start = fields.rental_unit === "hour" ? new Date(`${bookingDate}T${startTime}:00`) : new Date(`${startDate}T00:00:00`);
+      const end = fields.rental_unit === "hour" ? new Date(`${bookingDate}T${endTime}:00`) : new Date(`${endDate}T23:59:59`);
+      return createEquipmentListing({ ...fields, price: parseAmount(price, 2), start_at: start.toISOString(), end_at: end.toISOString(), images: images.map((image) => image.base64) });
+    },
     onSuccess: () => {
       setFields(emptyEquipment);
       setPrice("");
@@ -148,7 +209,19 @@ function EquipmentLending() {
     onError: (failure) => toast.show(failure.message, "error"),
     onSettled: () => queryClient.invalidateQueries({ queryKey: [...supplyQuery(userId), "equipment"] }),
   });
+  const removeAll = useMutation({
+    mutationFn: removeAllEquipmentListings,
+    onSuccess: (result) => toast.show(`${result.deleted} equipment listing${result.deleted === 1 ? "" : "s"} deleted.`, "success"),
+    onError: (failure) => toast.show(failure.message, "error"),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: [...supplyQuery(userId), "equipment"] }),
+  });
 
+  const ownedEquipment = equipment.data?.items ?? [];
+  const filteredEquipment = ownedEquipment.filter((item) => {
+    if (equipmentFilter === "revoked") return item.status === "revoked";
+    if (equipmentFilter === "completed") return isCompletedEquipment(item);
+    return true;
+  });
   const pickEquipmentImages = async () => {
     try {
       const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], allowsMultipleSelection: true, selectionLimit: 5 - images.length, base64: true, quality: 0.75 });
@@ -170,6 +243,9 @@ function EquipmentLending() {
     if (!fields.equipment_type.trim() || !fields.location.trim()) return setError("Equipment type and location are required.");
     if (!Number.isFinite(amount) || amount <= 0) return setError("Enter a positive rental price with up to 2 decimal places.");
     if (!images.length) return setError("Add at least one equipment photo.");
+    const start = fields.rental_unit === "hour" ? new Date(`${bookingDate}T${startTime}:00`) : new Date(`${startDate}T00:00:00`);
+    const end = fields.rental_unit === "hour" ? new Date(`${bookingDate}T${endTime}:00`) : new Date(`${endDate}T23:59:59`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) return setError("Choose an end time that is after the start time.");
     setError("");
     lend.mutate();
   };
@@ -183,6 +259,14 @@ function EquipmentLending() {
         <FieldInput label="Rental price (INR)" accessibilityLabel="Rental price" value={price} keyboardType="decimal-pad" onChangeText={setPrice} />
         <DropdownField label="Rental period" value={fields.rental_unit} placeholder="Choose rental period" options={rentalUnitOptions}
           onChange={(rental_unit) => setFields({ ...fields, rental_unit: rental_unit as EquipmentFields["rental_unit"] })} />
+        {fields.rental_unit === "hour" ? <>
+          <DropdownField label="Rental date" icon={<CalendarDays size={17} color={palette.primary} />} value={bookingDate} placeholder="Choose booking date" options={dates} onChange={setBookingDate} />
+          <DropdownField label="Start time" icon={<Clock3 size={17} color={palette.primary} />} value={startTime} placeholder="Choose start time" options={bookingTimeOptions} onChange={setStartTime} />
+          <DropdownField label="End time" icon={<Clock3 size={17} color={palette.primary} />} value={endTime} placeholder="Choose end time" options={bookingTimeOptions} onChange={setEndTime} />
+        </> : <>
+          <DropdownField label="Start date" icon={<CalendarDays size={17} color={palette.primary} />} value={startDate} placeholder="Choose start date" options={dates} onChange={setStartDate} />
+          <DropdownField label="End date" icon={<CalendarDays size={17} color={palette.primary} />} value={endDate} placeholder="Choose end date" options={dates} onChange={setEndDate} />
+        </>}
         <FieldInput label="Location" accessibilityLabel="Equipment location" value={fields.location} multiline numberOfLines={4} maxLength={120}
           style={styles.locationTextArea} onChangeText={(location) => setFields({ ...fields, location })} />
         {!!images.length && <View style={styles.equipmentImages}>
@@ -194,17 +278,23 @@ function EquipmentLending() {
         {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
         <AppButton title="Lend equipment" loading={lend.isPending} onPress={submit} />
       </Card>
-      <SectionHeader title="Your equipment" caption="Active equipment can be revoked at any time." />
+      <SectionHeader title="Your equipment" caption="Manage active, revoked, and completed equipment lending." />
       <LoadState loading={equipment.isPending} error={equipment.error} retry={() => equipment.refetch()}>
-        {equipment.data?.items.length === 0 && <Text style={supplyStyles.info}>You have not added any equipment yet.</Text>}
-        {equipment.data?.items.map((item) => (
-          <Card key={item.id} style={[supplyStyles.card, item.status === "lent" && styles.lentEquipmentCard]}>
+        {!!ownedEquipment.length && <>
+          <ChoiceRow value={equipmentFilter} options={equipmentFilterOptions} onChange={setEquipmentFilter} />
+          <AppButton title="Delete all lends" variant="ghost" loading={removeAll.isPending} onPress={() => removeAll.mutate()} />
+        </>}
+        {ownedEquipment.length === 0 && <Text style={supplyStyles.info}>You have not added any equipment yet.</Text>}
+        {!!ownedEquipment.length && filteredEquipment.length === 0 && <Text style={supplyStyles.info}>No equipment listings match this filter.</Text>}
+        {filteredEquipment.map((item) => (
+          <Card key={item.id} style={[supplyStyles.card, styles.equipmentCard, item.status === "lent" && styles.lentEquipmentCard, item.status === "available" && styles.availableEquipmentCard]}>
             <SectionHeader title={item.equipment_type} caption={item.location} />
             <View style={styles.equipmentImages}>
               {item.images.map((image, index) => <Image key={`${item.id}-${index}`} source={{ uri: image }} style={styles.equipmentImage} accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />)}
             </View>
             <Text style={supplyStyles.strong}>{formatPrice(item.price)} per {item.rental_unit}</Text>
-            <Text style={[supplyStyles.info, item.status === "lent" && styles.lentEquipmentText]}>{item.status === "lent" ? "Lent" : item.active ? "Available for lending" : "Lending revoked"}</Text>
+            <Text style={supplyStyles.info}>{formatEquipmentWindow(item)}</Text>
+            <Text style={[supplyStyles.info, item.status === "lent" && styles.lentEquipmentText, item.status === "available" && styles.availableEquipmentText]}>{item.status === "lent" ? "Lent until the booking end time" : isCompletedEquipment(item) ? "Completed — available for lending" : item.active ? "Available for lending" : "Lending revoked"}</Text>
             {item.active && <AppButton title="Revoke" variant="ghost" loading={revoke.isPending} onPress={() => revoke.mutate(item.id)} />}
           </Card>
         ))}
@@ -220,9 +310,15 @@ function EquipmentBrowse() {
   const [draft, setDraft] = useState({ equipment_type: "", location: "" });
   const [filters, setFilters] = useState(draft);
   const [selected, setSelected] = useState<EquipmentListing>();
+  const [showLentToMe, setShowLentToMe] = useState(false);
   const equipment = useQuery({
     queryKey: [...supplyQuery(userId), "equipment-available", filters],
     queryFn: () => browseEquipmentListings(filters),
+  });
+  const borrowedEquipment = useQuery({
+    queryKey: [...supplyQuery(userId), "equipment-lent-to-me"],
+    queryFn: getEquipmentLentToMe,
+    enabled: showLentToMe,
   });
   const lend = useMutation({
     mutationFn: lendEquipmentListing,
@@ -242,6 +338,8 @@ function EquipmentBrowse() {
           {selected.images.map((image, index) => <Image key={`${selected.id}-${index}`} source={{ uri: image }} style={styles.equipmentDetailImage} accessibilityLabel={`${selected.equipment_type} photo ${index + 1}`} />)}
         </View>
         <Text style={supplyStyles.strong}>{formatPrice(selected.price)} per {selected.rental_unit}</Text>
+        <Text style={supplyStyles.info}>{formatEquipmentWindow(selected)}</Text>
+        <AppButton title="Open lender location in Google Maps" variant="secondary" icon={<MapPin size={18} color={palette.primary} />} onPress={() => openEquipmentLocation(selected.location, toast)} />
         <AppButton title="Lend equipment" loading={lend.isPending} onPress={() => lend.mutate(selected.id)} />
         <AppButton title="Back to equipment" variant="ghost" onPress={() => setSelected(undefined)} />
       </Card>
@@ -251,6 +349,24 @@ function EquipmentBrowse() {
   return (
     <>
       <SectionHeader title="Find agri equipment" caption="Browse active equipment offered by other farmers." />
+      <AppButton title={showLentToMe ? "Hide equipment lent to me" : "Lent to me"} variant="secondary" onPress={() => setShowLentToMe((current) => !current)} />
+      {showLentToMe && <>
+        <SectionHeader title="Equipment lent to me" caption="Equipment you borrowed from other farmers." />
+        <LoadState loading={borrowedEquipment.isPending} error={borrowedEquipment.error} retry={() => borrowedEquipment.refetch()}>
+          {borrowedEquipment.data?.items.length === 0 && <Text style={supplyStyles.info}>No equipment is currently lent to you.</Text>}
+          {borrowedEquipment.data?.items.map((item) => (
+            <Card key={item.id} style={[supplyStyles.card, styles.equipmentCard, item.status === "lent" && styles.lentEquipmentCard, item.status === "available" && styles.availableEquipmentCard]}>
+              <SectionHeader title={item.equipment_type} caption={`${item.location} · Lent by ${item.farmer_name || "Farmer"}`} />
+              <View style={styles.equipmentImages}>
+                {item.images.map((image, index) => <Image key={`${item.id}-${index}`} source={{ uri: image }} style={styles.equipmentImage} accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />)}
+              </View>
+              <Text style={supplyStyles.strong}>{formatPrice(item.price)} per {item.rental_unit}</Text>
+              <Text style={supplyStyles.info}>{formatEquipmentWindow(item)}</Text>
+              <Text style={[supplyStyles.info, item.status === "lent" && styles.lentEquipmentText, item.status === "available" && styles.availableEquipmentText]}>{item.status === "lent" ? "Borrowed until the booking end time" : isCompletedEquipment(item) ? "Completed" : item.active ? "Available" : "Lending revoked"}</Text>
+            </Card>
+          ))}
+        </LoadState>
+      </>}
       <Card style={supplyStyles.card}>
         <FieldInput label="Equipment type" accessibilityLabel="Filter by equipment type" value={draft.equipment_type} maxLength={120}
           onChangeText={(equipment_type) => setDraft({ ...draft, equipment_type })} />
@@ -264,7 +380,7 @@ function EquipmentBrowse() {
       <LoadState loading={equipment.isPending} error={equipment.error} retry={() => equipment.refetch()}>
         {equipment.data?.items.length === 0 && <Text style={supplyStyles.info}>No equipment is available for these filters.</Text>}
         {equipment.data?.items.map((item) => (
-          <Pressable key={item.id} style={supplyStyles.card} onPress={() => setSelected(item)} accessibilityRole="button" accessibilityLabel={`View ${item.equipment_type}`}>
+          <Pressable key={item.id} style={[supplyStyles.card, styles.equipmentCard]} onPress={() => setSelected(item)} accessibilityRole="button" accessibilityLabel={`View ${item.equipment_type}`}>
             <SectionHeader title={item.equipment_type} caption={`${item.location} · Offered by ${item.farmer_name || "Farmer"}`} />
             <View style={styles.equipmentImages}>
               {item.images.map((image, index) => <Image key={`${item.id}-${index}`} source={{ uri: image }} style={styles.equipmentImage} accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />)}
@@ -476,15 +592,15 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
   );
 }
 
-function DropdownField({ label, value, placeholder, options, onChange, disabled = false }: {
+function DropdownField({ label, value, placeholder, options, onChange, disabled = false, icon }: {
   label: string; value: string; placeholder: string; options: readonly { value: string; label: string }[];
-  onChange: (value: string) => void; disabled?: boolean;
+  onChange: (value: string) => void; disabled?: boolean; icon?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const selected = options.find((option) => option.value === value);
   return (
     <View style={styles.dropdownWrap}>
-      <Text style={styles.dropdownLabel}>{label}</Text>
+      <View style={styles.dropdownLabelRow}>{icon}<Text style={styles.dropdownLabel}>{label}</Text></View>
       <Pressable disabled={disabled} onPress={() => setOpen((current) => !current)} style={[styles.dropdownButton, disabled && styles.dropdownDisabled]}>
         <Text style={[styles.dropdownValue, !selected && styles.dropdownPlaceholder]} numberOfLines={1}>{selected?.label || placeholder}</Text>
         <ChevronDown size={19} color={palette.primary} />
@@ -529,9 +645,13 @@ const styles = StyleSheet.create({
   equipmentDetailImage: { width: "100%", height: 220, borderRadius: 18, backgroundColor: palette.lightGreen },
   lentEquipmentCard: { borderColor: palette.danger, borderWidth: 2 },
   lentEquipmentText: { color: palette.danger, fontWeight: "900" },
+  equipmentCard: { borderWidth: 2, borderColor: "#C9DEC5" },
+  availableEquipmentCard: { borderColor: palette.primary, borderWidth: 2 },
+  availableEquipmentText: { color: palette.primary, fontWeight: "900" },
   viewEquipmentText: { color: palette.primary, fontWeight: "900", fontSize: 13 },
   locationTextArea: { minHeight: 92, textAlignVertical: "top" },
   dropdownWrap: { gap: 7 },
+  dropdownLabelRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   dropdownLabel: { color: palette.text, fontWeight: "700", fontSize: 14 },
   dropdownButton: { minHeight: 54, borderWidth: 1, borderColor: palette.border, borderRadius: 20, backgroundColor: "#FFFFFF", paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   dropdownDisabled: { backgroundColor: "#F4F6F2", opacity: 0.72 },

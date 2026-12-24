@@ -70,6 +70,7 @@ export default function RootLayout() {
               <Stack.Screen name="disease-prediction" />
               <Stack.Screen name="profile" />
               <Stack.Screen name="supply-chain" />
+              <Stack.Screen name="conversations" />
             </Stack.Protected>
             <Stack.Protected guard={auth.isAuthenticated && auth.role === "buyer"}>
               <Stack.Screen name="buyer-portal" />

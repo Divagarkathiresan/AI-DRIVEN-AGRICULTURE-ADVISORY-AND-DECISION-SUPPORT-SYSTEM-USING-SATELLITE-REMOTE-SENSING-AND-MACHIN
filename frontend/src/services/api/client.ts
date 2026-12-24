@@ -95,7 +95,7 @@ apiClient.interceptors.response.use(
 
     const route = config?.url ?? "";
     const isModuleWrite = config?.method !== "get"
-      && (route.startsWith("/auth/") || route.startsWith("/supply-chain/") || route === "/buyer/profile");
+      && (route.startsWith("/auth/") || route.startsWith("/supply-chain/") || route.startsWith("/farmer-connect/") || route === "/buyer/profile");
     const safeToRetry = !isModuleWrite || (route === "/supply-chain/orders" && config?.method === "post");
 
     if (!shouldRetry || !config || !safeToRetry || config.__retryCount >= 1) {

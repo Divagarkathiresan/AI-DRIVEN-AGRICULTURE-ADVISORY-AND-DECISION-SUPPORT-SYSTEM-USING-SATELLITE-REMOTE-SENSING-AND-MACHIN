@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { CloudSun, Leaf, Package, MessageCircle, Plus, Store, TestTube2, UserRound } from "lucide-react-native";
@@ -7,6 +8,7 @@ import { AppScreen } from "@/components/screen";
 import { AppButton, Card, SectionHeader } from "@/components/ui";
 import { Illustration } from "@/components/illustrations";
 import { useFarmerAccount, useFarmerFarms } from "@/hooks/use-farmer-data";
+import { fetchChatUnreadCount } from "@/services/api";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 
@@ -15,6 +17,8 @@ export function HomeScreen() {
   const account = useFarmerAccount();
   const farms = useFarmerFarms();
   const currentFarm = farms.data?.[0];
+  const unreadChats = useQuery({ queryKey: ["chat-unread", auth.userId], queryFn: fetchChatUnreadCount, refetchInterval: 10000 });
+  const unreadCount = unreadChats.data || 0;
 
   useEffect(() => {
     if (Platform.OS === "web") return;
@@ -34,8 +38,9 @@ export function HomeScreen() {
           <Menu size={21} color={palette.text} />
         </Pressable> */}
         <View style={styles.topActions}>
-          <Pressable style={styles.iconButton} accessibilityLabel="Open advisory chat" onPress={() => router.push("/predict-crop" as never)}>
+          <Pressable style={styles.iconButton} accessibilityLabel={`Open conversations${unreadCount ? `, ${unreadCount} unread` : ""}`} onPress={() => router.push("/conversations" as never)}>
             <MessageCircle size={20} color={palette.text} />
+            {unreadCount > 0 ? <View style={styles.unreadBadge}><Text style={styles.unreadBadgeText}>{unreadCount > 99 ? "99+" : unreadCount}</Text></View> : null}
           </Pressable>
           <Pressable style={styles.iconButton} accessibilityLabel="Profile" onPress={() => router.push("/profile" as never)}>
             <UserRound size={20} color={palette.text} />
@@ -141,6 +146,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  unreadBadge: { position: "absolute", top: -5, right: -5, minWidth: 19, height: 19, paddingHorizontal: 4, borderRadius: 10, backgroundColor: "#D32F2F", alignItems: "center", justifyContent: "center", borderWidth: 1.5, borderColor: "#FFFFFF" },
+  unreadBadgeText: { color: "#FFFFFF", fontSize: 10, fontWeight: "900" },
   greeting: {
     color: palette.text,
     fontSize: 26,

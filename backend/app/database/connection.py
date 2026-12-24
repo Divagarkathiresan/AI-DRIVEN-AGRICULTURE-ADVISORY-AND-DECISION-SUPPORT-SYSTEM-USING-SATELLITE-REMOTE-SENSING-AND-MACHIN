@@ -29,10 +29,13 @@ crop_listings = None
 buyer_orders = None
 order_notifications = None
 equipment_listings = None
+conversations = None
+chat_messages = None
+farmer_connections = None
 
 def connect():
     global client, users_collection, predictions_collection, otp_collection, farms_collection, satellite_reports_collection, irrigation_reports_collection, market_prices_collection, carbon_reports_collection
-    global crop_listings, buyer_orders, order_notifications, equipment_listings
+    global crop_listings, buyer_orders, order_notifications, equipment_listings, conversations, chat_messages, farmer_connections
     client = MongoClient(MONGODB_URI)
     db = client[DATABASE_NAME]
     users_collection = db["users"]
@@ -49,6 +52,9 @@ def connect():
     buyer_orders = db.get_collection("buyer_orders", codec_options=utc)
     order_notifications = db.get_collection("order_notifications", codec_options=utc)
     equipment_listings = db.get_collection("equipment_listings", codec_options=utc)
+    conversations = db.get_collection("conversations", codec_options=utc)
+    chat_messages = db.get_collection("chat_messages", codec_options=utc)
+    farmer_connections = db.get_collection("farmer_connections", codec_options=utc)
     users_collection.create_index([("phone", 1), ("_id", 1)])
     crop_listings.create_index([("removed", 1), ("available", 1), ("created_at", -1), ("_id", -1)])
     crop_listings.create_index([("farmer_id", 1), ("created_at", -1)])
@@ -57,4 +63,8 @@ def connect():
     buyer_orders.create_index([("buyer_id", 1), ("created_at", -1)])
     buyer_orders.create_index([("farmer_id", 1), ("created_at", -1)])
     order_notifications.create_index([("recipient_id", 1), ("created_at", -1)])
+    conversations.create_index("direct_key", unique=True, partialFilterExpression={"kind": "direct"})
+    conversations.create_index([("member_ids", 1), ("last_message_at", -1)])
+    chat_messages.create_index([("conversation_id", 1), ("created_at", 1)])
+    chat_messages.create_index([("unread_by", 1), ("created_at", -1)])
     otp_collection.create_index("expires_at", expireAfterSeconds=0)

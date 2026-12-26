@@ -380,13 +380,25 @@ function EquipmentBrowse() {
       <LoadState loading={equipment.isPending} error={equipment.error} retry={() => equipment.refetch()}>
         {equipment.data?.items.length === 0 && <Text style={supplyStyles.info}>No equipment is available for these filters.</Text>}
         {equipment.data?.items.map((item) => (
-          <Pressable key={item.id} style={[supplyStyles.card, styles.equipmentCard]} onPress={() => setSelected(item)} accessibilityRole="button" accessibilityLabel={`View ${item.equipment_type}`}>
-            <SectionHeader title={item.equipment_type} caption={`${item.location} · Offered by ${item.farmer_name || "Farmer"}`} />
-            <View style={styles.equipmentImages}>
-              {item.images.map((image, index) => <Image key={`${item.id}-${index}`} source={{ uri: image }} style={styles.equipmentImage} accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />)}
+          <Pressable key={item.id} style={({ pressed }) => [styles.browseEquipmentCard, pressed && styles.browseEquipmentPressed]} onPress={() => setSelected(item)} accessibilityRole="button" accessibilityLabel={`View ${item.equipment_type}, ${formatPrice(item.price)} per ${item.rental_unit}`}>
+            <View style={styles.browseEquipmentHeader}>
+              <View style={styles.browseEquipmentIcon}><Tractor size={20} color={palette.primary} /></View>
+              <View style={styles.browseEquipmentHeading}>
+                <Text style={styles.browseEquipmentTitle}>{item.equipment_type}</Text>
+                <View style={styles.browseEquipmentLocation}><MapPin size={14} color={palette.muted} /><Text style={styles.browseEquipmentMeta}>{item.location}</Text></View>
+              </View>
             </View>
-            <Text style={supplyStyles.strong}>{formatPrice(item.price)} per {item.rental_unit}</Text>
-            <Text style={styles.viewEquipmentText}>View equipment</Text>
+            <Text style={styles.browseEquipmentOwner}>Offered by <Text style={styles.browseEquipmentOwnerName}>{item.farmer_name || "Farmer"}</Text></Text>
+            {item.images.length > 0 ? <View style={styles.browseGallery}>
+              {item.images.slice(0, 3).map((image, index) => <View key={`${item.id}-${index}`} style={styles.browseGalleryItem}>
+                <Image source={{ uri: image }} style={styles.browseGalleryImage} resizeMode="cover" accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />
+                {index === 2 && item.images.length > 3 ? <View style={styles.browseGalleryOverlay}><Text style={styles.browseGalleryCount}>+{item.images.length - 3}</Text></View> : null}
+              </View>)}
+            </View> : <View style={styles.browseGalleryEmpty}><Tractor size={24} color={palette.primary} /><Text style={styles.browseGalleryEmptyText}>No photos available</Text></View>}
+            <View style={styles.browseEquipmentFooter}>
+              <View><Text style={styles.browsePriceLabel}>RENTAL PRICE</Text><View style={styles.browsePriceRow}><Text style={styles.browsePrice}>{formatPrice(item.price)}</Text><Text style={styles.browsePriceUnit}> / {item.rental_unit}</Text></View></View>
+              <View style={styles.browseEquipmentAction}><Text style={styles.browseEquipmentActionText}>View equipment</Text><ArrowRight size={16} color={palette.primary} /></View>
+            </View>
           </Pressable>
         ))}
       </LoadState>
@@ -646,9 +658,32 @@ const styles = StyleSheet.create({
   lentEquipmentCard: { borderColor: palette.danger, borderWidth: 2 },
   lentEquipmentText: { color: palette.danger, fontWeight: "900" },
   equipmentCard: { borderWidth: 2, borderColor: "#C9DEC5" },
+  browseEquipmentCard: { backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#DFEBDD", borderRadius: 22, padding: 16, gap: 14, shadowColor: "#173F23", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.06, shadowRadius: 12, elevation: 2 },
+  browseEquipmentPressed: { opacity: 0.8 },
+  browseEquipmentHeader: { flexDirection: "row", alignItems: "center", gap: 11 },
+  browseEquipmentIcon: { width: 43, height: 43, borderRadius: 15, backgroundColor: palette.lightGreen, alignItems: "center", justifyContent: "center" },
+  browseEquipmentHeading: { flex: 1, gap: 4 },
+  browseEquipmentTitle: { color: palette.text, fontSize: 18, fontWeight: "900" },
+  browseEquipmentLocation: { flexDirection: "row", alignItems: "center", gap: 4 },
+  browseEquipmentMeta: { color: palette.muted, fontSize: 12, lineHeight: 18, flex: 1 },
+  browseEquipmentOwner: { color: palette.muted, fontSize: 13 },
+  browseEquipmentOwnerName: { color: palette.text, fontWeight: "700" },
+  browseGallery: { flexDirection: "row", gap: 8 },
+  browseGalleryItem: { flex: 1, height: 110, borderRadius: 14, overflow: "hidden", backgroundColor: palette.lightGreen },
+  browseGalleryImage: { width: "100%", height: "100%" },
+  browseGalleryOverlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.48)", alignItems: "center", justifyContent: "center" },
+  browseGalleryCount: { color: "#FFFFFF", fontWeight: "900", fontSize: 18 },
+  browseGalleryEmpty: { minHeight: 80, borderRadius: 14, backgroundColor: palette.mint, alignItems: "center", justifyContent: "center", gap: 6 },
+  browseGalleryEmptyText: { color: palette.muted, fontSize: 12, fontWeight: "600" },
+  browseEquipmentFooter: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, borderTopWidth: 1, borderTopColor: "#EEF3EC", paddingTop: 13 },
+  browsePriceLabel: { color: palette.caption, fontSize: 10, fontWeight: "800", letterSpacing: 0.6 },
+  browsePriceRow: { flexDirection: "row", alignItems: "baseline", marginTop: 3 },
+  browsePrice: { color: palette.text, fontSize: 20, fontWeight: "900" },
+  browsePriceUnit: { color: palette.muted, fontSize: 12, fontWeight: "600" },
+  browseEquipmentAction: { flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 12, paddingHorizontal: 11, paddingVertical: 10, backgroundColor: palette.lightGreen },
+  browseEquipmentActionText: { color: palette.primary, fontSize: 12, fontWeight: "800" },
   availableEquipmentCard: { borderColor: palette.primary, borderWidth: 2 },
   availableEquipmentText: { color: palette.primary, fontWeight: "900" },
-  viewEquipmentText: { color: palette.primary, fontWeight: "900", fontSize: 13 },
   locationTextArea: { minHeight: 92, textAlignVertical: "top" },
   dropdownWrap: { gap: 7 },
   dropdownLabelRow: { flexDirection: "row", alignItems: "center", gap: 6 },

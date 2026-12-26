@@ -1,0 +1,88 @@
+row_number_in_file,clay,sand,silt,old_soil_type,new_soil_type
+26,17.65,26.26,56.09,Loam,Silt Loam
+36,8.85,28.46,62.69,Loam,Silt Loam
+86,16.1,30.07,53.83,Loam,Silt Loam
+96,15.1,28.46,56.44,Loam,Silt Loam
+117,1.56,14.5,83.94,Silt Loam,Silt
+139,20.24,27.76,52.0,Loam,Silt Loam
+142,11.9,31.86,56.24,Loam,Silt Loam
+202,17.97,26.1,55.93,Loam,Silt Loam
+221,22.29,26.47,51.24,Loam,Silt Loam
+226,25.66,47.57,26.77,Loam,Sandy Clay Loam
+238,9.2,39.86,50.94,Loam,Silt Loam
+292,17.88,30.38,51.74,Loam,Silt Loam
+296,8.43,11.29,80.28,Silt Loam,Silt
+308,15.79,31.33,52.88,Loam,Silt Loam
+322,7.9,4.7,87.4,Silt Loam,Silt
+337,18.82,26.99,54.19,Loam,Silt Loam
+376,11.77,36.27,51.96,Loam,Silt Loam
+392,9.55,28.96,61.49,Loam,Silt Loam
+406,2.03,8.79,89.18,Silt Loam,Silt
+408,16.78,27.56,55.66,Loam,Silt Loam
+440,7.32,11.47,81.21,Silt Loam,Silt
+500,21.18,48.84,29.98,Sandy Clay Loam,Loam
+530,4.14,8.88,86.98,Silt Loam,Silt
+555,25.68,48.82,25.5,Loam,Sandy Clay Loam
+559,10.17,25.7,64.13,Loam,Silt Loam
+592,23.55,26.39,50.06,Loam,Silt Loam
+596,15.1,34.67,50.23,Loam,Silt Loam
+654,19.64,31.84,48.52,Silt Loam,Loam
+689,12.39,30.89,56.72,Loam,Silt Loam
+839,11.4,29.89,58.71,Loam,Silt Loam
+861,14.63,31.68,53.69,Loam,Silt Loam
+881,15.9,29.51,54.59,Loam,Silt Loam
+893,12.93,33.62,53.45,Loam,Silt Loam
+899,16.35,33.73,49.92,Silt Loam,Loam
+935,42.53,15.87,41.6,Clay,Silty Clay
+961,12.69,34.81,52.5,Loam,Silt Loam
+1010,13.89,26.19,59.92,Loam,Silt Loam
+1027,17.17,25.51,57.32,Loam,Silt Loam
+1031,8.69,28.35,62.96,Loam,Silt Loam
+1042,15.23,31.7,53.07,Loam,Silt Loam
+1057,25.05,50.0,24.95,Loam,Sandy Clay Loam
+1066,10.11,27.58,62.31,Loam,Silt Loam
+1086,14.11,31.4,54.49,Loam,Silt Loam
+1097,16.74,32.79,50.47,Loam,Silt Loam
+1173,16.35,34.97,48.68,Silt Loam,Loam
+1187,17.62,25.05,57.33,Loam,Silt Loam
+1196,12.9,36.5,50.6,Loam,Silt Loam
+1227,12.92,26.55,60.53,Loam,Silt Loam
+1236,19.9,34.81,45.29,Silt Loam,Loam
+1252,17.65,30.95,51.4,Loam,Silt Loam
+1269,18.42,25.12,56.46,Loam,Silt Loam
+1297,14.79,34.85,50.36,Loam,Silt Loam
+1326,12.07,35.95,51.98,Loam,Silt Loam
+1327,9.06,30.04,60.9,Loam,Silt Loam
+1351,4.94,5.2,89.86,Silt Loam,Silt
+1359,19.82,34.43,45.75,Silt Loam,Loam
+1365,24.64,47.6,27.76,Loam,Sandy Clay Loam
+1381,8.34,37.53,54.13,Loam,Silt Loam
+1423,6.21,12.96,80.83,Silt Loam,Silt
+1429,10.03,33.64,56.33,Loam,Silt Loam
+1441,14.17,25.97,59.86,Loam,Silt Loam
+1487,27.0,27.48,45.52,Loam,Clay Loam
+1501,16.17,34.35,49.48,Silt Loam,Loam
+1508,14.92,26.51,58.57,Loam,Silt Loam
+1563,13.19,29.88,56.93,Loam,Silt Loam
+1581,13.9,33.34,52.76,Loam,Silt Loam
+1583,12.14,35.19,52.67,Loam,Silt Loam
+1599,23.41,48.01,28.58,Sandy Clay Loam,Loam
+1648,11.21,27.52,61.27,Loam,Silt Loam
+1655,18.73,28.93,52.34,Loam,Silt Loam
+1662,19.28,32.85,47.87,Silt Loam,Loam
+1669,3.87,12.5,83.63,Silt Loam,Silt
+1674,16.08,26.11,57.81,Loam,Silt Loam
+1697,13.92,33.06,53.02,Loam,Silt Loam
+1831,18.78,32.41,48.81,Silt Loam,Loam
+1835,18.05,33.34,48.61,Silt Loam,Loam
+1845,21.13,50.51,28.36,Sandy Clay Loam,Loam
+1864,12.92,26.26,60.82,Loam,Silt Loam
+1874,21.68,28.21,50.11,Loam,Silt Loam
+1882,22.24,48.49,29.27,Sandy Clay Loam,Loam
+1885,12.69,33.12,54.19,Loam,Silt Loam
+1896,3.87,15.32,80.81,Silt Loam,Silt
+1914,11.72,32.81,55.47,Loam,Silt Loam
+1948,19.63,29.8,50.57,Loam,Silt Loam
+1985,21.94,25.87,52.19,Loam,Silt Loam
+1989,6.78,12.6,80.62,Silt Loam,Silt
+1994,19.81,25.9,54.29,Loam,Silt Loam

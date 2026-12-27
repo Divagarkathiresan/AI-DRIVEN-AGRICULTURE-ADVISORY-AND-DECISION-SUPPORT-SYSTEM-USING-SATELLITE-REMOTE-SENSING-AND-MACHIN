@@ -8,7 +8,7 @@ import { AppScreen } from "@/components/screen";
 import { AppButton, Card, SectionHeader } from "@/components/ui";
 import { Illustration } from "@/components/illustrations";
 import { useFarmerAccount, useFarmerFarms } from "@/hooks/use-farmer-data";
-import { fetchChatUnreadCount } from "@/services/api";
+import { fetchChatUnreadCount } from "@/services/api/chat";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 

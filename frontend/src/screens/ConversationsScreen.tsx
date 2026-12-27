@@ -9,7 +9,7 @@ import { AppScreen } from "@/components/screen";
 import { DiscoverFarmers } from "@/components/discover-farmers";
 import { AppButton } from "@/components/ui";
 import { useToast } from "@/components/toast";
-import { createDirectConversation, createGroupConversation, fetchChatFarmers, fetchChatMessages, fetchConversations, sendChatMessage, type ChatConversation } from "@/services/api";
+import { createDirectConversation, createGroupConversation, fetchChatFarmers, fetchChatMessages, fetchConversations, sendChatMessage, type ChatConversation } from "@/services/api/chat";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 

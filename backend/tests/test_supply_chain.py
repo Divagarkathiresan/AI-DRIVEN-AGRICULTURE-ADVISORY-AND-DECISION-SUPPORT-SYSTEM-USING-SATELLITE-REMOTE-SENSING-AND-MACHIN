@@ -1,21 +1,18 @@
 """API integration tests against an isolated MongoDB replica-set database."""
 
 import base64
-import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from bson import ObjectId
-from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import auth_routes
 from app.database import connection
-from app.main import app
 
 BASE = "/supply-chain"
 FARMER = "+919100000001"
@@ -24,32 +21,10 @@ OTHER_FARMER = "+919100000003"
 OTHER_BUYER = "+919100000004"
 
 
-@pytest.fixture
-def api(monkeypatch):
-    uri = os.environ.get("SUPPLY_TEST_MONGODB_URI")
-    if not uri:
-        pytest.skip("Set SUPPLY_TEST_MONGODB_URI to a MongoDB replica set.")
-    test_database = f"supply_test_{uuid4().hex}"
-    monkeypatch.setattr(connection, "MONGODB_URI", uri)
-    monkeypatch.setattr(connection, "DATABASE_NAME", test_database)
-    monkeypatch.setenv("JWT_SECRET_KEY", "integration-test-secret-key-at-least-32-bytes")
-    monkeypatch.delenv("ENABLE_LOCAL_TEST_LOGIN", raising=False)
-    monkeypatch.delenv("LOCAL_TEST_FARMER_USER_ID", raising=False)
-
-    class SmsResponse:
-        status_code = 200
-
-        def json(self):
-            return {"return": True}
-
-    monkeypatch.setattr(auth_routes, "requests", SimpleNamespace(post=lambda *args, **kwargs: SmsResponse()))
-    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
-        assert connection.client.admin.command("hello")["setName"]
-        try:
-            yield client
-        finally:
-            connection.client.drop_database(test_database)
-            connection.client.close()
+def allow_resend(phone):
+    connection.otp_collection.update_one(
+        {"_id": phone}, {"$set": {"sends": [datetime.now(timezone.utc) - timedelta(minutes=2)]}},
+    )
 
 
 def assert_status(response, code):
@@ -151,7 +126,7 @@ def test_local_login_preserves_existing_account(api, monkeypatch):
     assert "local_test" not in original
 
 
-def test_pinned_test_farmer_loads_original_profile_and_farms(api, monkeypatch):
+def test_test_phone_loads_original_profile_and_farms(api, monkeypatch):
     phone = "+911234567890"
     farmer = connection.users_collection.insert_one({"uid": phone, "phone": phone, "name": "Original Test Farmer"})
     farm_ids = [
@@ -160,7 +135,6 @@ def test_pinned_test_farmer_loads_original_profile_and_farms(api, monkeypatch):
     ]
     connection.farms_collection.insert_one({"user_id": "someone-else", "farm_name": "Private Farm"})
     monkeypatch.setenv("ENABLE_LOCAL_TEST_LOGIN", "1")
-    monkeypatch.setenv("LOCAL_TEST_FARMER_USER_ID", str(farmer.inserted_id))
 
     assert_status(api.post("/auth/send-otp", json={"phone": phone, "role": "farmer"}), 200)
     session, headers = verify(api, phone)
@@ -172,7 +146,7 @@ def test_pinned_test_farmer_loads_original_profile_and_farms(api, monkeypatch):
     assert {farm["_id"] for farm in farms} == {str(farm_id) for farm_id in farm_ids}
     assert_status(api.get(f"/farm/{farm_ids[-1]}/irrigation/reports", headers=headers), 200)
     assert_status(api.get("/auth/me", headers={**headers, "Origin": "https://example.com"}), 401)
-    monkeypatch.delenv("LOCAL_TEST_FARMER_USER_ID")
+    monkeypatch.delenv("ENABLE_LOCAL_TEST_LOGIN")
     assert_status(api.get("/auth/me", headers=headers), 401)
 
 
@@ -183,12 +157,14 @@ def test_authentication_and_legacy_farms(api):
     assert_status(api.post("/auth/send-otp", json={"phone": BUYER, "role": "farmer", "name": "Buyer"}), 409)
     assert_status(api.post("/auth/send-otp", json={"phone": BUYER, "role": "admin"}), 422)
 
+    allow_resend(BUYER)
     assert_status(api.post("/auth/send-otp", json={"phone": BUYER, "role": "buyer"}), 200)
     otp = connection.otp_collection.find_one({"_id": BUYER})["otp"]
     session, _ = verify(api, BUYER)
     assert session["role"] == "buyer"
     assert_status(api.post("/auth/verify-otp", json={"phone": BUYER, "otp": otp}), 400)
 
+    allow_resend(BUYER)
     assert_status(api.post("/auth/send-otp", json={"phone": BUYER, "role": "buyer"}), 200)
     otp = connection.otp_collection.find_one({"_id": BUYER})["otp"]
     wrong = "000000" if otp != "000000" else "111111"
@@ -349,3 +325,65 @@ def test_concurrent_stock_and_retries_restore_once(api):
     stored = connection.crop_listings.find_one({"_id": ObjectId(listing["id"])})
     assert stored["stock"] == 10_000 and stored["reserved"] == 0 and stored["removed"]
     assert assert_status(api.get(f"{BASE}/listings", headers=farmer), 200)["items"] == []
+
+
+@pytest.mark.parametrize("processing", [False, True])
+def test_farmer_can_cancel_in_progress_order_once(api, account, processing):
+    _, farmer = account("Seller")
+    _, buyer = account("Buyer", role="buyer", phone=BUYER)
+    listing = assert_status(api.post(f"{BASE}/listings", headers=farmer, json=listing_data()), 201)
+    order = assert_status(submit(api, buyer, listing, "2.500"), 201)
+    assert_status(change(api, farmer, order, "Cancelled"), 409)
+    assert_status(change(api, farmer, order, "Accepted"), 200)
+    if processing:
+        assert_status(change(api, farmer, order, "Processing"), 200)
+    assert_status(change(api, buyer, order, "Cancelled"), 409)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: change(api, farmer, order, "Cancelled"), range(2)))
+    for response in results:
+        history = assert_status(response, 200)["history"]
+        assert sum(event["status"] == "Cancelled" for event in history) == 1
+    assert stock(api, farmer) == 10.5
+    assert [event["status"] for event in notifications(api, buyer)].count("Cancelled") == 1
+
+
+def test_notification_read_can_target_a_subset(api, account):
+    uid, seller = account("Seller")
+    other_uid, _ = account("Other")
+    ids = connection.order_notifications.insert_many([
+        {"recipient_id": user_id, "read": False} for user_id in (uid, uid, other_uid)
+    ]).inserted_ids
+    url = f"{BASE}/notifications/read"
+    assert_status(api.patch(url, headers=seller, json={"ids": []}), 204)
+    assert connection.order_notifications.count_documents({"read": True}) == 0
+    assert_status(api.patch(url, headers=seller, json={"ids": [str(ids[0]), str(ids[2])]}), 204)
+    assert [item["_id"] for item in connection.order_notifications.find({"read": True})] == ids[:1]
+    assert_status(api.patch(url, headers=seller), 204)
+    assert connection.order_notifications.count_documents({"read": True}) == 2
+
+
+def test_mandi_prices_still_average_and_do_not_log_payload(api, account, monkeypatch, caplog):
+    from app import supply_chain
+
+    identifier, farmer = account()
+    farm = connection.farms_collection.insert_one({
+        "user_id": identifier, "market_location": {"state": "Tamil Nadu", "district": "Private district"},
+    })
+    requests_to_mandi = []
+
+    def get_mandi(url, **kwargs):
+        requests_to_mandi.append(url)
+        return SimpleNamespace(
+            status_code=200, raise_for_status=lambda: None,
+            json=lambda: {"data": [{"modal_price": 1000, "private": "Third-party payload"}, {"modal_price": 3000}]},
+        )
+
+    monkeypatch.setattr(supply_chain.requests, "get", get_mandi)
+    with caplog.at_level("INFO"):
+        result = assert_status(api.post(f"{BASE}/price-suggestion", headers=farmer, json={
+            "farm_id": str(farm.inserted_id), "crop_name": "Tomato", "unit": "kg", "quantity": 7,
+            "location": "Private district", "variety": "Private variety",
+        }), 200)
+    assert result == {"price": 20}
+    assert len(requests_to_mandi) == 1 and "district=Private+district" in requests_to_mandi[0]
+    assert all(term not in caplog.text for term in ("Private district", "Private variety", "Third-party payload"))

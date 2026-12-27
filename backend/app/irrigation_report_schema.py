@@ -1,6 +1,6 @@
 """MongoDB document schema for consolidated irrigation reports."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from pydantic import BaseModel, Field
@@ -21,7 +21,7 @@ class Satellite(BaseModel):
     status: str
     satellite_image_url: Optional[str] = None
     ndvi_image_url: Optional[str] = None
-    recommendation: str
+    recommendation: Optional[str] = None
 
 
 class SoilMoisture(BaseModel):
@@ -39,7 +39,7 @@ class WaterRequirement(BaseModel):
 
 class Recommendation(BaseModel):
     irrigation_status: str
-    recommendation: str
+    recommendation: Optional[str] = None
     best_irrigation_time: Optional[str] = None
     soil_moisture_level: str
     soil_moisture_score: Optional[int] = None
@@ -62,4 +62,4 @@ class IrrigationReport(BaseModel):
     recommendation: Recommendation
     crop_day: Optional[int] = None
     crop_stage: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

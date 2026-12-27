@@ -5,7 +5,7 @@ represent a certified methodology and the generated output must not be used to
 issue or verify carbon credits.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 BASELINE_FACTORS = {
@@ -69,7 +69,8 @@ def generate_carbon_report(
         raise ValueError("Crop must be Tomato, Potato or Pepper")
 
     baseline_emission = calculate_baseline_emission(
-        crop, farm_area, fertilizer_quantity_kg, water_usage_liters_per_day
+        crop, farm_area * (10000 / 4046.86 if area_unit == "hectare" else 1),
+        fertilizer_quantity_kg, water_usage_liters_per_day,
     )
     practice_factor = calculate_practice_factor(
         irrigation_method, fertilizer_type, tillage_practice, residue_management
@@ -116,7 +117,7 @@ def generate_carbon_report(
             "residue_management": residue_management,
         },
         "recommendations": recommendations,
-        "generated_at": datetime.utcnow().isoformat(),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
         "calculation_status": "Estimated",
         "methodology_notice": (
             "This is an advisory estimate using simplified project coefficients; "

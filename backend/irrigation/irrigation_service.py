@@ -1,211 +1,93 @@
-import os
-import re
+import logging
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
 import requests
-from irrigation.weather import WeatherService
-from irrigation.soil_moisture import SoilMoistureEstimator
-from irrigation.water_requirement import WaterRequirementCalculator
-from irrigation.recommendation import IrrigationRecommendation
-from app.database.models import get_farm_by_id
+
+from .recommendation import IrrigationRecommendation
+from .soil_moisture import SoilMoistureEstimator
+from .water_requirement import WaterRequirementCalculator
+from .weather import WeatherService, has_required_weather
 from satellite.ndvi import generate_ndvi
 
 
-def _download_ndvi_images(farm_name: str, report_date: str, satellite: dict) -> dict:
-    """Download NDVI and satellite images into output/ndvi_images/<farm_name>_<date>/.
-    Skips download if the folder already exists. Returns updated URL fields."""
+logger = logging.getLogger(__name__)
+OUTPUT_DIR = Path(__file__).resolve().parents[1] / "output"
+IMAGE_FILES = {"ndvi_image_url": "ndvi.png", "satellite_image_url": "satellite.png"}
+SATELLITE_ADVICE = {
+    "Excellent": "Crop is healthy. Continue current practices.",
+    "Good": "Crop is doing well. Monitor for any changes.",
+    "Moderate": "Crop health is moderate. Consider additional fertilization.",
+    "Critical": "Crop health is critical. Immediate attention required.",
+}
 
-    safe_name = re.sub(r"[^\w\-]", "_", farm_name)
-    folder_name = f"{safe_name}_{report_date}"
-    folder_path = os.path.join("output", "ndvi_images", folder_name)
 
-    if os.path.exists(folder_path):
-        return satellite
-
-    os.makedirs(folder_path, exist_ok=True)
-
-    url_fields = {
-        "ndvi_image_url": "ndvi.png",
-        "satellite_image_url": "satellite.png",
-    }
-
-    for field, filename in url_fields.items():
+def download_images(farm_id: str, report_date: str, satellite: dict):
+    folder = OUTPUT_DIR / "ndvi_images" / f"{farm_id}_{report_date}"
+    folder.mkdir(parents=True, exist_ok=True)
+    for field, filename in IMAGE_FILES.items():
+        path = folder / filename
         url = satellite.get(field)
-        if not url or not url.startswith("http"):
+        if not url:
             continue
-        try:
-            response = requests.get(url, timeout=60)
-            response.raise_for_status()
-            file_path = os.path.join(folder_path, filename)
-            with open(file_path, "wb") as f:
-                f.write(response.content)
-            satellite[field] = file_path
-        except Exception:
-            pass
-
-    return satellite
+        response = requests.get(url, timeout=30)
+        response.raise_for_status()
+        with NamedTemporaryFile(dir=folder, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            try:
+                temporary.write(response.content)
+                temporary.close()
+                temporary_path.replace(path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+        satellite[field] = "output/" + path.relative_to(OUTPUT_DIR).as_posix()
 
 
 class IrrigationService:
-
     @staticmethod
-    def generate_irrigation_plan(farm_id: str, report_date: str = None):
-
-        # -----------------------------------------
-        # Get Farm Details
-        # -----------------------------------------
-
-        # farm = farm_collection.find_one(
-        #     {"farm_id": farm_id}
-        # )
-        farm = get_farm_by_id(farm_id)
-
-        if farm is None:
-            return {
-                "success": False,
-                "message": "Farm not found."
-            }
-
-        latitude = farm["location"]["latitude"]
-        longitude = farm["location"]["longitude"]
-
-        crop_name = farm["crop_name"]
-
-        area = farm["area"]["value"]
-        unit = farm["area"]["unit"]
-
-        # -----------------------------------------
-        # Weather
-        # -----------------------------------------
-
-        weather = WeatherService.get_weather(
-            latitude,
-            longitude,
-            report_date
-        )
-
-        # -----------------------------------------
-        # Satellite NDVI
-        # -----------------------------------------
-
-        satellite = generate_ndvi(
-            latitude,
-            longitude,
-            report_date
-        )
+    def generate_irrigation_plan(farm_id: str, farm: dict, report_date: str):
+        location = farm["location"]
+        crop = farm["crop_name"]
+        area = farm["area"]
+        water = WaterRequirementCalculator.calculate(crop, area["value"], area["unit"])
+        weather = WeatherService.get_weather(location["latitude"], location["longitude"], report_date)
+        satellite = None
+        weather_available = has_required_weather(weather)
+        if weather_available:
+            satellite = generate_ndvi(
+                location["latitude"], location["longitude"], report_date,
+                area_m2=WaterRequirementCalculator.area_in_square_metres(area["value"], area["unit"]),
+                boundary=farm.get("boundary"),
+            )
+            if satellite:
+                try:
+                    download_images(farm_id, report_date, satellite)
+                except (OSError, requests.RequestException):
+                    # The advice needs only the NDVI values, so keep it without pictures.
+                    logger.warning("Could not store Earth Engine thumbnails", exc_info=True)
+                    for field in IMAGE_FILES:
+                        if not str(satellite.get(field)).startswith("output/"):
+                            satellite[field] = None
 
         if satellite:
-            farm_name = farm.get("farm_name", farm_id)
-            satellite = _download_ndvi_images(farm_name, report_date, satellite)
-
-        if not satellite:
-            water = WaterRequirementCalculator.calculate(
-
-                crop_name=crop_name,
-
-                area=area,
-
-                unit=unit
-
+            satellite["recommendation"] = SATELLITE_ADVICE[satellite["status"]]
+            soil = SoilMoistureEstimator.estimate(
+                satellite["average_ndvi"], weather["temperature"], weather["humidity"],
+                weather["rainfall"], weather.get("rain_probability"),
             )
-
-            return {
-                "success": False,
-                "reason": "satellite_unavailable",
-                "message": "No satellite image found for this location.",
-                "weather": weather,
-                "water_requirement": water
+        else:
+            satellite = {
+                "status": "Satellite data unavailable" if weather_available else "Weather data unavailable",
+                "recommendation": None,
             }
-
-        ndvi = satellite["average_ndvi"]
-
-        # -----------------------------------------
-        # Soil Moisture
-        # -----------------------------------------
-
-        soil = SoilMoistureEstimator.estimate(
-
-            ndvi=ndvi,
-
-            temperature=weather["temperature"],
-
-            humidity=weather["humidity"],
-
-            rainfall=weather["rainfall"],
-
-            rain_probability=weather["rain_probability"]
-
-        )
-
-        # -----------------------------------------
-        # Crop Water Requirement
-        # -----------------------------------------
-
-        water = WaterRequirementCalculator.calculate(
-
-            crop_name=crop_name,
-
-            area=area,
-
-            unit=unit
-
-        )
-
-        # -----------------------------------------
-        # Final Recommendation
-        # -----------------------------------------
+            soil = {"soil_moisture_score": None, "soil_moisture_level": "Unavailable"}
 
         recommendation = IrrigationRecommendation.generate(
-
-            soil_moisture_level=soil["soil_moisture_level"],
-
-            soil_moisture_score=soil["soil_moisture_score"],
-
-            rain_probability=weather["rain_probability"],
-
-            rainfall=weather["rainfall"],
-
-            temperature=weather["temperature"],
-
-            water_required_liters=water["water_required_liters"]
-
+            **soil, rain_probability=weather.get("rain_probability"), rainfall=weather.get("rainfall"),
+            temperature=weather.get("temperature"), water_required_liters=water["water_required_liters"],
         )
-
-        # -----------------------------------------
-        # Final Response
-        # -----------------------------------------
-
         return {
-
-            "farm_id": farm_id,
-
-            "crop_name": crop_name,
-
-            "location": {
-                "latitude": latitude,
-                "longitude": longitude
-            },
-
-            "weather": weather,
-
-            # Keep every NDVI value in one place in the response.
-            "satellite": {
-                "average_ndvi": ndvi,
-                "health_score": satellite["health_score"],
-                "healthy_area": satellite["healthy_area"],
-                "status": satellite["status"],
-                "satellite_image_url": satellite["satellite_image_url"],
-                "ndvi_image_url": satellite["ndvi_image_url"],
-                "recommendation": {
-                    "Excellent": "Crop is healthy. Continue current practices.",
-                    "Good": "Crop is doing well. Monitor for any changes.",
-                    "Moderate": "Crop health is moderate. Consider additional fertilization.",
-                    "Critical": "Crop health is critical. Immediate attention required."
-                }.get(satellite["status"], "")
-            },
-
-            "soil_moisture": soil,
-
-            "water_requirement": water,
-
-            "recommendation": recommendation
-
+            "farm_id": farm_id, "report_date": report_date, "crop_name": crop, "location": location,
+            "weather": weather, "satellite": satellite, "soil_moisture": soil,
+            "water_requirement": water, "recommendation": recommendation,
         }

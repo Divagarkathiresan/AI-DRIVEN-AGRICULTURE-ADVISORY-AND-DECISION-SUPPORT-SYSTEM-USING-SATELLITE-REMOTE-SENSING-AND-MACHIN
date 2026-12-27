@@ -1,6 +1,7 @@
 """Content-based farmer matching using existing account and farm records."""
 import math
 import os
+from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Annotated
 
@@ -70,29 +71,63 @@ def similarity(left, right, configured):
 @router.get("/recommendations")
 def recommendations(farmer: Farmer, q: str = Query(default="", max_length=100)):
     me = db.users_collection.find_one({"_id": ObjectId(farmer.user_id)})
-    all_farms = list(db.farms_collection.find({}))
-    def farms_for(account):
-        owners = {str(account["_id"])}
-        phone = account.get("phone")
-        if phone and account.get("uid") == phone and db.users_collection.count_documents({"phone": phone}, limit=2) == 1:
-            owners.add(phone)
-        return [farm for farm in all_farms if str(farm.get("user_id")) in owners]
-    own_profile = match_profile(me, farms_for(me))
-    result = []
     blocked = set(me.get("blocked_users", []))
+    candidates = [
+        account for account in db.users_collection.find({
+            "_id": {"$ne": me["_id"]}, "role": {"$in": ["farmer", None]},
+            "discovery_enabled": {"$ne": False},
+        })
+        if str(account["_id"]) not in blocked and farmer.user_id not in account.get("blocked_users", [])
+    ]
+    accounts = [me, *candidates]
+    phones = {
+        account["phone"] for account in accounts
+        if account.get("phone") and account.get("uid") == account["phone"]
+    }
+    unique_phones = {
+        entry["_id"] for entry in db.users_collection.aggregate([
+            {"$match": {"phone": {"$in": list(phones)}}},
+            {"$group": {"_id": "$phone", "count": {"$sum": 1}}},
+            {"$match": {"count": 1}},
+        ])
+    }
+
+    owner_ids = {}
+    farm_owners = []
+    for account in accounts:
+        identifier = account["_id"]
+        owners = [str(identifier), identifier]
+        phone = account.get("phone")
+        if phone in unique_phones and account.get("uid") == phone:
+            owners.append(phone)
+        farms_owner_keys = set(map(str, owners))
+        owner_ids[identifier] = farms_owner_keys
+        farm_owners.extend(owners)
+
+    farms_by_owner = defaultdict(list)
+    for farm in db.farms_collection.find(
+        {"user_id": {"$in": farm_owners}}, {"user_id": 1, "location": 1, "crop_name": 1},
+    ):
+        farms_by_owner[str(farm["user_id"])].append(farm)
+
+    def farms_for(account):
+        return [farm for owner in owner_ids[account["_id"]] for farm in farms_by_owner[owner]]
+
+    own_profile = match_profile(me, farms_for(me))
+    configured = weights()
+    search = q.strip().casefold()
     connections = {item["_id"]: item for item in db.farmer_connections.find({"members": farmer.user_id})}
-    for account in db.users_collection.find({"_id": {"$ne": me["_id"]}, "role": {"$in": ["farmer", None]}, "discovery_enabled": {"$ne": False}}):
+    result = []
+    for account in candidates:
         user_id = str(account["_id"])
-        if user_id in blocked or farmer.user_id in account.get("blocked_users", []):
-            continue
         farms = farms_for(account)
         profile = match_profile(account, farms)
         crops = sorted({str(farm.get("crop_name")) for farm in farms if farm.get("crop_name")})
         location = account.get("location") if isinstance(account.get("location"), str) else ""
         name = account.get("name") or "Farmer"
-        if q.strip().casefold() not in " ".join([name, location, *crops]).casefold():
+        if search not in " ".join([name, location, *crops]).casefold():
             continue
-        score, nearest, factors = similarity(own_profile, profile, weights())
+        score, nearest, factors = similarity(own_profile, profile, configured)
         reasons = []
         if factors.get("current_crop", 0) > 0: reasons.append("Same crop")
         if nearest is not None and nearest <= 25: reasons.append("nearby")

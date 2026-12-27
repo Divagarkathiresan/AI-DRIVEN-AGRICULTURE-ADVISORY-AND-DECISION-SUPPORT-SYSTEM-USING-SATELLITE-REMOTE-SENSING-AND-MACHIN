@@ -2,20 +2,17 @@ class SoilMoistureEstimator:
 
     @staticmethod
     def estimate(
-        ndvi: float,
-        temperature: float,
-        humidity: float,
-        rainfall: float,
-        rain_probability: float
+        ndvi: float | None,
+        temperature: float | None,
+        humidity: float | None,
+        rainfall: float | None,
+        rain_probability: float | None
     ):
 
         score = 0
 
-        ndvi = ndvi or 0
-        rainfall = rainfall or 0
-        humidity = humidity or 0
-        temperature = temperature or 0
-        rain_probability = rain_probability or 0
+        if any(value is None for value in (ndvi, temperature, humidity, rainfall)):
+            return {"soil_moisture_score": None, "soil_moisture_level": "Unavailable"}
 
         # -----------------------------
         # NDVI Contribution
@@ -58,7 +55,7 @@ class SoilMoistureEstimator:
         # -----------------------------
         # Rain Forecast Contribution
         # -----------------------------
-        if rain_probability >= 70:
+        if rain_probability is not None and rain_probability >= 70:
             score += 5
 
         # -----------------------------

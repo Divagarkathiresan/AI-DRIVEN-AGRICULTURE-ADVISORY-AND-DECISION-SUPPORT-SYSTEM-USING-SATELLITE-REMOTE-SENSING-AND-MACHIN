@@ -1,10 +1,9 @@
 """Supply chain request validation and fixed-precision scales."""
 
 from decimal import Decimal
-from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 QUANTITY_SCALE = 1_000
 PRICE_SCALE = 100
@@ -67,8 +66,8 @@ class EquipmentCreate(BaseModel):
     price: Price
     rental_unit: Literal["hour", "day"]
     location: ShortText
-    start_at: datetime
-    end_at: datetime
+    start_at: AwareDatetime
+    end_at: AwareDatetime
     images: Annotated[list[ImagePayload], Field(min_length=1, max_length=5)]
 
 
@@ -87,3 +86,9 @@ class OrderUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: Status
+
+
+class NotificationsRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[str] | None = None

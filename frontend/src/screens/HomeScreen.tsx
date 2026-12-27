@@ -1,48 +1,42 @@
-import React, { useEffect } from "react";
+import React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { CloudSun, Leaf, Package, MessageCircle, Plus, Store, TestTube2, UserRound } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, SectionHeader } from "@/components/ui";
 import { Illustration } from "@/components/illustrations";
-import { useFarmerAccount, useFarmerFarms } from "@/hooks/use-farmer-data";
+import { useFarmerAccount, useFarmerFarms, useFarmReports } from "@/hooks/use-farmer-data";
 import { fetchChatUnreadCount } from "@/services/api/chat";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
+import { formatCalendarDate } from "@/utils/farmDates";
 
 export function HomeScreen() {
   const auth = useAppStore((state) => state.auth);
   const account = useFarmerAccount();
   const farms = useFarmerFarms();
-  const currentFarm = farms.data?.[0];
+  const selectedFarm = useAppStore((state) => state.selectedFarm);
+  const selectedId = selectedFarm?._id ?? selectedFarm?.id;
+  const currentFarm = farms.data?.find((farm) => (farm._id ?? farm.id) === selectedId) ?? farms.data?.[0];
+  const currentFarmId = currentFarm?._id ?? currentFarm?.id;
+  const reports = useFarmReports(currentFarmId);
+  const weatherReport = reports.data?.findLast((report) => report.weather &&
+    Object.values(report.weather).some((value) => typeof value === "number"));
+  const weather = weatherReport?.weather;
   const unreadChats = useQuery({ queryKey: ["chat-unread", auth.userId], queryFn: fetchChatUnreadCount, refetchInterval: 10000 });
-  const unreadCount = unreadChats.data || 0;
-
-  useEffect(() => {
-    if (Platform.OS === "web") return;
-    const timeout = setTimeout(() => {
-      Alert.alert("Enable Location", "Please enable location access so Smart Agriculture AI can personalize your farm dashboard.", [
-        { text: "Not Now", style: "cancel" },
-        { text: "Open Settings", onPress: () => Linking.openSettings().catch(() => undefined) },
-      ]);
-    }, 500);
-    return () => clearTimeout(timeout);
-  }, []);
+  const unreadCount = unreadChats.data;
 
   return (
     <AppScreen withNav>
       <View style={styles.topBar}>
-        {/* <Pressable style={styles.iconButton} accessibilityLabel="Open menu">
-          <Menu size={21} color={palette.text} />
-        </Pressable> */}
         <View style={styles.topActions}>
-          <Pressable style={styles.iconButton} accessibilityLabel={`Open conversations${unreadCount ? `, ${unreadCount} unread` : ""}`} onPress={() => router.push("/conversations" as never)}>
+          <Pressable style={styles.iconButton} accessibilityRole="button" accessibilityLabel={`Open conversations${unreadCount ? `, ${unreadCount} unread` : ""}`} onPress={() => router.push("/conversations" as never)}>
             <MessageCircle size={20} color={palette.text} />
-            {unreadCount > 0 ? <View style={styles.unreadBadge}><Text style={styles.unreadBadgeText}>{unreadCount > 99 ? "99+" : unreadCount}</Text></View> : null}
+            {unreadCount && unreadCount > 0 ? <View style={styles.unreadBadge}><Text style={styles.unreadBadgeText}>{unreadCount > 99 ? "99+" : unreadCount}</Text></View> : null}
           </Pressable>
-          <Pressable style={styles.iconButton} accessibilityLabel="Profile" onPress={() => router.push("/profile" as never)}>
+          <Pressable style={styles.iconButton} accessibilityRole="button" accessibilityLabel="Profile" onPress={() => router.push("/profile" as never)}>
             <UserRound size={20} color={palette.text} />
           </Pressable>
         </View>
@@ -51,25 +45,37 @@ export function HomeScreen() {
       <View>
         <Text style={styles.greeting}>Hello, {account.data?.name || auth.name || "Farmer"} 👋</Text>
         <Text style={styles.caption}>Here&apos;s what&apos;s happening in your farm today.</Text>
+        {account.isError && <AppButton title="Retry account details" variant="ghost" onPress={() => account.refetch()} />}
+        {unreadChats.isError && <AppButton title="Retry unread count" variant="ghost" onPress={() => unreadChats.refetch()} />}
       </View>
 
-      <Card style={styles.weatherCard}>
-        <View style={styles.weatherTop}>
-          <View>
-            <View style={styles.weatherIconRow}>
-              <CloudSun size={28} color="#FFFFFF" />
-              <Text style={styles.temperature}>28°C</Text>
+      {currentFarmId && (reports.isPending ? (
+        <ActivityIndicator color={palette.primary} accessibilityLabel="Loading farm weather" />
+      ) : reports.isError ? (
+        <Card>
+          <Text style={styles.cardMeta}>Unable to load farm weather.</Text>
+          <AppButton title="Retry weather" variant="secondary" onPress={() => reports.refetch()} />
+        </Card>
+      ) : weatherReport && weather ? (
+        <Card style={styles.weatherCard}>
+          <View style={styles.weatherTop}>
+            <View>
+              <View style={styles.weatherIconRow}>
+                <CloudSun size={28} color="#FFFFFF" />
+                <Text style={styles.temperature}>{weatherValue(weather.temperature, "°C")}</Text>
+              </View>
+              <Text style={styles.condition}>{currentFarm?.farm_name || "Farm name unavailable"}</Text>
+              <Text style={styles.condition}>{formatCalendarDate(weatherReport.report_date, { dateStyle: "medium" })}</Text>
             </View>
-            <Text style={styles.condition}>Partly Cloudy</Text>
+            <Illustration name="otp-landscape" width={104} height={82} />
           </View>
-          <Illustration name="otp-landscape" width={104} height={82} />
-        </View>
-        <View style={styles.weatherGrid}>
-          <WeatherItem label="Humidity" value="65%" />
-          <WeatherItem label="Rainfall" value="12 mm" />
-          <WeatherItem label="Wind" value="10 km/h" />
-        </View>
-      </Card>
+          <View style={styles.weatherGrid}>
+            <WeatherItem label="Humidity" value={weatherValue(weather.humidity, "%")} />
+            <WeatherItem label="Rainfall" value={weatherValue(weather.rainfall, " mm")} />
+            <WeatherItem label="Wind" value={weatherValue(weather.wind_speed, " km/h")} />
+          </View>
+        </Card>
+      ) : <Card><Text style={styles.cardMeta}>No saved weather report is available for this farm.</Text></Card>)}
 
       <SectionHeader title="Farm workspace" caption="Everything you need for today, in one place." />
       <View style={styles.quickGrid}>
@@ -112,6 +118,10 @@ export function HomeScreen() {
   );
 }
 
+function weatherValue(value: number | null | undefined, unit: string) {
+  return typeof value === "number" && Number.isFinite(value) ? `${value.toLocaleString()}${unit}` : "Unavailable";
+}
+
 function WeatherItem({ label, value }: { label: string; value: string }) {
   return (
     <View style={styles.weatherItem}>
@@ -123,7 +133,7 @@ function WeatherItem({ label, value }: { label: string; value: string }) {
 
 function QuickAction({ title, icon, onPress }: { title: string; icon: React.ReactNode; onPress: () => void }) {
   return (
-    <Pressable style={styles.quickCard} onPress={onPress}>
+    <Pressable style={styles.quickCard} accessibilityRole="button" onPress={onPress}>
       <View style={styles.quickIcon}>{icon}</View>
       <Text style={styles.quickTitle}>{title}</Text>
     </Pressable>

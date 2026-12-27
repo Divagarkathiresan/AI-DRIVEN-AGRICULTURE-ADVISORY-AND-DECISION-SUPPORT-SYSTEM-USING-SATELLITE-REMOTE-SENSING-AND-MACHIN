@@ -19,7 +19,7 @@ export function BuyerBottomNav() {
   const activeTab = pathname === "/notifications" ? "notifications" : typeof tab === "string" ? tab : "home";
 
   return (
-    <View style={styles.nav}>
+    <View accessibilityRole="tablist" style={styles.nav}>
       {tabs.map(({ label, tab: value, Icon }) => {
         const active = activeTab === value;
         const color = active ? palette.primary : palette.caption;
@@ -27,7 +27,7 @@ export function BuyerBottomNav() {
           <Pressable
             key={value}
             style={styles.item}
-            onPress={() => value === "notifications" ? router.push("/notifications" as never) : router.replace(`/buyer-portal?tab=${value}` as never)}
+            onPress={() => !active && (value === "notifications" ? router.push("/notifications" as never) : router.replace(`/buyer-portal?tab=${value}` as never))}
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
             accessibilityLabel={label}

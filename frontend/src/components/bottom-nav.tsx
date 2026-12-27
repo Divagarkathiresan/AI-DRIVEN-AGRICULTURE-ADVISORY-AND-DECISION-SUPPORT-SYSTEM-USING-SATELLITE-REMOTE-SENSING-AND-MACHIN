@@ -22,7 +22,7 @@ export function BottomNav() {
         const active = pathname === path || (path === "/farms" && pathname === "/add-farm");
         const iconColor = active ? palette.primary : palette.caption;
         return (
-          <Pressable key={path} style={styles.item} onPress={() => router.replace(path as never)}>
+          <Pressable key={path} accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{ selected: active }} style={styles.item} onPress={() => router.replace(path as never)}>
             <View style={[styles.iconBadge, active && styles.activeIconBadge]}>
               <Icon size={18} color={iconColor} strokeWidth={2.4} />
             </View>

@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "frontend",
+    "name": "Smart Agriculture Advisory",
     "slug": "frontend",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -35,7 +35,20 @@
           "imageWidth": 76
         }
       ],
-      "expo-location",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Smart Agriculture Advisory to use your location to map farms and share your location in conversations."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow Smart Agriculture Advisory to take photos for crop checks.",
+          "photosPermission": "Allow Smart Agriculture Advisory to choose photos for crop checks, farm listings, and conversations.",
+          "microphonePermission": false
+        }
+      ],
       "expo-secure-store"
     ],
     "experiments": {

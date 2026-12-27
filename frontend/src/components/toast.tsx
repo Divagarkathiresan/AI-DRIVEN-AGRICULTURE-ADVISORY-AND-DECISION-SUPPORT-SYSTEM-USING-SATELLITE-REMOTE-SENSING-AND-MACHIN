@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
-import { Animated, Platform, StatusBar, Text, View } from "react-native";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { AccessibilityInfo, Animated, Platform, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 type ToastType = "success" | "error";
 
@@ -13,11 +14,19 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<{ message: string; type: ToastType } | null>(null);
   const animatedValue = useMemo(() => new Animated.Value(-120), []);
   const opacityValue = useMemo(() => new Animated.Value(0), []);
+  const { top, left, right } = useSafeAreaInsets();
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
+  useEffect(() => () => {
+    clearTimeout(timeoutRef.current);
+    animatedValue.stopAnimation();
+    opacityValue.stopAnimation();
+  }, [animatedValue, opacityValue]);
+
   const show = useCallback((message: string, type: ToastType = "success") => {
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    clearTimeout(timeoutRef.current);
     setToast({ message, type });
+    if (Platform.OS === "ios") AccessibilityInfo.announceForAccessibility(message);
 
     animatedValue.setValue(-120);
     opacityValue.setValue(0);
@@ -47,34 +56,36 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           duration: 220,
           useNativeDriver: true,
         }),
-      ]).start(() => setToast(null));
-    }, 3000);
+      ]).start(({ finished }) => {
+        if (finished) setToast(null);
+      });
+    }, type === "error" ? 6000 : 3000);
   }, [animatedValue, opacityValue]);
-
-  const statusBarHeight = StatusBar.currentHeight || (Platform.OS === "ios" ? 44 : 0);
 
   return (
     <ToastContext.Provider value={useMemo(() => ({ show }), [show])}>
       {children}
-      {toast ? (
-        <Animated.View
-          accessible={false}
-          accessibilityElementsHidden={true}
-          style={[
-            styles.container,
-            {
-              transform: [{ translateY: animatedValue }],
-              opacity: opacityValue,
-              top: statusBarHeight + 10,
-            },
-          ]}
-        >
-          <View style={[styles.iconContainer, toast.type === "success" ? styles.successIcon : styles.errorIcon]}>
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.container,
+          { transform: [{ translateY: animatedValue }], opacity: opacityValue, top: top + 10, left: left + 16, right: right + 16 },
+        ]}
+      >
+        {toast && (
+          <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+            style={[styles.iconContainer, toast.type === "success" ? styles.successIcon : styles.errorIcon]}>
             <Text style={styles.iconText}>{toast.type === "success" ? "✓" : "!"}</Text>
           </View>
-          <Text style={[styles.message, toast.type === "error" && styles.errorMessage]}>{toast.message}</Text>
-        </Animated.View>
-      ) : null}
+        )}
+        <Text accessibilityLiveRegion="polite" style={toast?.type === "success" ? styles.message : undefined}>
+          {toast?.type === "success" ? toast.message : ""}
+        </Text>
+        <Text accessibilityRole={Platform.OS === "web" ? "alert" : undefined} accessibilityLiveRegion="assertive"
+          style={toast?.type === "error" ? [styles.message, styles.errorMessage] : undefined}>
+          {toast?.type === "error" ? toast.message : ""}
+        </Text>
+      </Animated.View>
     </ToastContext.Provider>
   );
 }
@@ -90,8 +101,6 @@ export function useToast() {
 const styles = {
   container: {
     position: "absolute" as const,
-    left: 16,
-    right: 16,
     backgroundColor: "rgba(255, 255, 255, 0.82)",
     borderWidth: 1,
     borderColor: "rgba(255, 255, 255, 0.78)",

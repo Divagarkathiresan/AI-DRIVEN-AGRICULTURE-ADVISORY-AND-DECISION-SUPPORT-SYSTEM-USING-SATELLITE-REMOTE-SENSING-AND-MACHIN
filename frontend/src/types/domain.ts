@@ -16,10 +16,10 @@ export type FarmFormValues = {
   crop_name: string;
   area: FarmArea;
   location: FarmLocation;
-  soil_type?: string;
-  irrigation_type?: string;
-  planting_date?: string;
-  description?: string;
+  soil_type?: string | null;
+  irrigation_type?: string | null;
+  planting_date?: string | null;
+  description?: string | null;
 };
 
 export type Farm = FarmFormValues & {
@@ -27,6 +27,11 @@ export type Farm = FarmFormValues & {
   id?: string;
   status?: string;
   created_at?: string;
+};
+
+export type FarmDraft = Omit<FarmFormValues, "area" | "location"> & {
+  area: { value: string; unit: AreaUnit };
+  location: { latitude: string; longitude: string } | null;
 };
 
 export type AppNotification = {
@@ -39,7 +44,7 @@ export type AppNotification = {
 };
 
 export type CropPredictionInput = {
-  phone: string;
+  phone?: string;
   N: number;
   P: number;
   K: number;
@@ -52,10 +57,6 @@ export type CropPredictionInput = {
 export type CropPredictionResult = {
   recommended_crop: string;
   confidence?: number;
-  suitable_soil?: string;
-  suitable_temperature?: string;
-  suitable_rainfall?: string;
-  reasons?: string[];
 };
 
 export type AccountRole = "farmer" | "buyer";

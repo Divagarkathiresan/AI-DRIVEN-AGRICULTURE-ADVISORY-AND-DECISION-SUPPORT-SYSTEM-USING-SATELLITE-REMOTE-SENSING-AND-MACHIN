@@ -75,7 +75,7 @@ function LoadingList() {
 }
 
 function FarmCard({ farm, index, onPress }: { farm: Farm; index: number; onPress: () => void }) {
-  const area = farm.area?.value ? `${farm.area.value} ${farm.area.unit || "acre"}` : "Area pending";
+  const area = typeof farm.area?.value === "number" && farm.area.unit ? `${farm.area.value} ${farm.area.unit}` : "Area unavailable";
   const latitude = farm.location?.latitude;
   const longitude = farm.location?.longitude;
   const location =
@@ -85,7 +85,7 @@ function FarmCard({ farm, index, onPress }: { farm: Farm; index: number; onPress
 
   return (
     <AnimatedCard delay={index * 70} style={styles.cardWrap}>
-      <Pressable onPress={onPress}>
+      <Pressable accessibilityRole="button" onPress={onPress}>
         <Card style={styles.farmCard}>
           <View style={styles.cardTop}>
             <View style={styles.iconBox}>
@@ -95,7 +95,7 @@ function FarmCard({ farm, index, onPress }: { farm: Farm; index: number; onPress
               <Text style={styles.farmName} numberOfLines={1}>{farm.farm_name || "Unnamed Farm"}</Text>
               <Text style={styles.cropName} numberOfLines={1}>{farm.crop_name || "Crop pending"}</Text>
             </View>
-            <Text style={styles.badge}>{farm.status || "Active"}</Text>
+            {farm.status && <Text style={styles.badge}>{farm.status}</Text>}
           </View>
           <View style={styles.metaGrid}>
             <Meta label="Crop" value={farm.crop_name || "Not set"} />

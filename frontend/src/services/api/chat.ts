@@ -3,7 +3,7 @@ import { apiClient } from "./client";
 export type ChatFarmer = { id: string; name: string };
 export type ChatConversation = {
   id: string; kind: "direct" | "group"; name: string; member_count: number;
-  members: { id: string; name: string }[]; last_message: string; last_message_at: string; unread_count: number;
+  members: { id: string; name: string }[]; last_message: string; last_message_at: string | null; unread_count: number;
 };
 export type ChatMessage = {
   id: string; sender_id: string; sender_name: string; text?: string | null;
@@ -22,8 +22,19 @@ export const createDirectConversation = async (participant_id: string): Promise<
   (await apiClient.post("/conversations/direct", { participant_id })).data;
 export const createGroupConversation = async (name: string, participant_ids: string[]): Promise<ChatConversation> =>
   (await apiClient.post("/conversations/group", { name, participant_ids })).data;
-export const fetchChatMessages = async (conversationId: string): Promise<ChatMessage[]> =>
-  (await apiClient.get(`/conversations/${conversationId}/messages`)).data?.messages || [];
-export const sendChatMessage = async (conversationId: string, payload: {
-  text?: string; media?: { data: string; mime_type: string; file_name: string }; location?: { latitude: number; longitude: number; label?: string };
-}): Promise<ChatMessage> => (await apiClient.post(`/conversations/${conversationId}/messages`, payload)).data;
+export const leaveGroupConversation = async (conversationId: string) =>
+  apiClient.post(`/conversations/${conversationId}/leave`);
+
+export type ChatMessagePage = { messages: ChatMessage[]; has_more: boolean };
+export type ChatMessagePayload = {
+  client_id: string;
+  text?: string;
+  media?: { data: string; mime_type: string; file_name: string };
+  location?: { latitude: number; longitude: number; label?: string };
+};
+
+export const fetchChatMessages = async (conversationId: string, before?: string, signal?: AbortSignal) =>
+  (await apiClient.get<ChatMessagePage>(`/conversations/${conversationId}/messages`, { params: { before }, signal })).data;
+
+export const sendChatMessage = async (conversationId: string, payload: ChatMessagePayload) =>
+  (await apiClient.post<ChatMessage>(`/conversations/${conversationId}/messages`, payload)).data;

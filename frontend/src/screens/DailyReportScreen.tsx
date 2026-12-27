@@ -1,58 +1,31 @@
-import React, { useMemo } from "react";
+import React, { useState } from "react";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
-import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CalendarDays, CloudRain, Droplets, Gauge, Satellite, Sprout, Thermometer, Timer, Wind } from "lucide-react-native";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, SectionHeader } from "@/components/ui";
-import { getExpectedStageForDay } from "@/constants/cropLifecycle";
-import { fetchFarmIrrigationReport, fetchFarmIrrigationReports } from "@/services/api";
-import { API_BASE_URL } from "@/services/api/client";
-import { useAppStore } from "@/store/appStore";
+import { getCropLifecycle, getExpectedStageForDay } from "@/constants/cropLifecycle";
+import { useFarmerFarms, useFarmReport } from "@/hooks/use-farmer-data";
+import { backendImageUrl } from "@/services/api/client";
 import { palette } from "@/theme/agriculture";
 import type { IrrigationReport } from "@/types/domain";
+import { cropDayOnDate, formatCalendarDate, validateReportRange } from "@/utils/farmDates";
 
-const placeholder = "--";
+const placeholder = "Unavailable";
 
 export function DailyReportScreen() {
-  const params = useLocalSearchParams<{ farmId?: string; cropDay?: string; reportDate?: string }>();
-  const selectedFarm = useAppStore((state) => state.selectedFarm);
+  const params = useLocalSearchParams<{ farmId?: string; reportDate?: string; reportFilter?: string }>();
   const farmId = Array.isArray(params.farmId) ? params.farmId[0] : params.farmId;
-  const cropDayParam = Array.isArray(params.cropDay) ? params.cropDay[0] : params.cropDay;
   const reportDate = Array.isArray(params.reportDate) ? params.reportDate[0] : params.reportDate;
-  const reportFilter = Array.isArray((params as { reportFilter?: string | string[] }).reportFilter)
-    ? (params as { reportFilter?: string[] }).reportFilter?.[0]
-    : (params as { reportFilter?: string }).reportFilter;
-  const cropDay = Number(cropDayParam);
-
-  const { data = [], error, isLoading, refetch } = useQuery({
-    queryKey: ["farm-irrigation-reports", farmId],
-    queryFn: () => fetchFarmIrrigationReports(farmId || ""),
-    enabled: Boolean(farmId),
-    staleTime: 1000 * 60 * 5,
-  });
-
-  const listReport = useMemo(
-    () => data.find((item) => item.crop_day === cropDay || (reportDate && item.report_date === reportDate)),
-    [cropDay, data, reportDate],
-  );
-
-  const {
-    data: directReport,
-    error: directReportError,
-    isLoading: directReportLoading,
-    refetch: refetchDirectReport,
-  } = useQuery({
-    queryKey: ["farm-irrigation", farmId, reportDate || cropDay],
-    queryFn: () => fetchFarmIrrigationReport(farmId || "", reportDate),
-    enabled: Boolean(farmId) && !listReport,
-  });
-
-  const report = listReport || directReport;
-  const loadingReport = isLoading || (!listReport && directReportLoading);
-  const reportError = error || (!listReport ? directReportError : null);
+  const reportFilter = Array.isArray(params.reportFilter) ? params.reportFilter[0] : params.reportFilter;
+  const dateError = reportDate ? validateReportRange(reportDate) : "Report date is missing.";
+  const farms = useFarmerFarms();
+  const farm = farms.data?.find((item) => (item._id || item.id) === farmId);
+  const query = useFarmReport(farm ? farmId : undefined, dateError ? undefined : reportDate);
+  const report = query.data;
+  const title = "Daily Irrigation Report";
 
   const goBack = () => {
     if (farmId) {
@@ -62,63 +35,63 @@ export function DailyReportScreen() {
     router.replace("/farms" as never);
   };
 
-  if (!farmId || !Number.isFinite(cropDay)) {
+  if (!farmId || dateError) {
     return (
       <AppScreen>
-        <Header title="Daily Irrigation Report" subtitle="Report not found" onBack={goBack} />
+        <Header title={title} subtitle="Report not found" onBack={goBack} />
         <Card style={styles.centerCard}>
-          <Text style={styles.errorTitle}>Missing report details</Text>
+          <Text style={styles.errorTitle}>{!farmId ? "Farm not found" : dateError}</Text>
           <AppButton title="Back to Farm Details" onPress={goBack} />
         </Card>
       </AppScreen>
     );
   }
 
-  if (loadingReport) {
-    return (
-      <AppScreen>
-        <Header title={`Day ${cropDay}`} subtitle="Loading daily report..." onBack={goBack} />
-        <DailySkeleton />
-      </AppScreen>
-    );
+  const dateLabel = formatDate(reportDate);
+  if (farms.isPending || query.isLoading) {
+    return <AppScreen><Header title={title} subtitle={dateLabel} onBack={goBack} /><DailySkeleton /></AppScreen>;
   }
 
-  if (reportError) {
+  if (farms.isError || query.isError) {
+    const error = farms.error ?? query.error;
     return (
       <AppScreen>
-        <Header title={`Day ${cropDay}`} subtitle="Daily Irrigation Report" onBack={goBack} />
+        <Header title={title} subtitle={dateLabel} onBack={goBack} />
         <Card style={styles.centerCard}>
-          <Text style={styles.errorTitle}>Unable to load irrigation report.</Text>
-          <Text style={styles.muted}>Please try again.</Text>
-          <AppButton title="Retry" onPress={() => {
-            refetch();
-            refetchDirectReport();
-          }} />
+          <Text style={styles.errorTitle}>{farms.isError ? "Unable to load farms." : "Unable to load irrigation report."}</Text>
+          <Text style={styles.muted}>{error?.message}</Text>
+          <AppButton title="Retry" onPress={() => farms.isError ? farms.refetch() : query.refetch()} />
         </Card>
       </AppScreen>
     );
   }
 
-  if (!report) {
+  if (!farm || !report) {
     return (
       <AppScreen>
-        <Header title={`Day ${cropDay}`} subtitle="Daily Irrigation Report" onBack={goBack} />
+        <Header title={title} subtitle={dateLabel} onBack={goBack} />
         <Card style={styles.centerCard}>
-          <Text style={styles.errorTitle}>No report available for this day.</Text>
-          <Text style={styles.muted}>Only days returned by the backend can be displayed.</Text>
-          <AppButton title="Back to Farm Details" onPress={goBack} />
+          <Text style={styles.errorTitle}>{farm ? "No report available for this date." : "Farm not found."}</Text>
+          <AppButton title={farm ? "Back to Farm Details" : "Back to Farms"} onPress={farm ? goBack : () => router.replace("/farms")} />
         </Card>
       </AppScreen>
     );
   }
 
-  const cropName = report.crop_name || selectedFarm?.crop_name || "";
-  const expectedStage = getExpectedStageForDay(cropName, report.crop_day);
-  const ndviUrl = getReportImageUrl(report, selectedFarm?.farm_name, "ndvi_image_url", "ndvi.png");
+  const cropName = farm.crop_name || report.crop_name;
+  const cropDay = cropDayOnDate(farm.planting_date, report.report_date);
+  const lifecycle = getCropLifecycle(cropName);
+  const expectedStage = getExpectedStageForDay(cropName, cropDay);
+  const stageName = !lifecycle ? `Lifecycle guidance is unavailable for ${cropName || "this crop"}.`
+    : cropDay === null ? (farm.planting_date && farm.planting_date.slice(0, 10) > report.report_date
+      ? "Report date precedes planting." : "Planting date unavailable.")
+    : expectedStage?.name ?? "Post-harvest";
+  const ndviUrl = backendImageUrl(report.satellite?.ndvi_image_url);
+  const satelliteUrl = backendImageUrl(report.satellite?.satellite_image_url);
 
   return (
     <AppScreen>
-      <Header title={`Day ${report.crop_day ?? cropDay}`} subtitle={formatDate(report.report_date)} onBack={goBack} />
+      <Header title={cropDay === null ? title : `Day ${cropDay}`} subtitle={formatDate(report.report_date)} onBack={goBack} />
 
       <Card style={styles.summaryCard}>
         <View style={styles.summaryIcon}>
@@ -126,7 +99,7 @@ export function DailyReportScreen() {
         </View>
         <View style={styles.summaryText}>
           <Text style={styles.cropName}>{cropName || placeholder}</Text>
-          <Text style={styles.stageText}>{report.crop_stage || expectedStage?.name || placeholder}</Text>
+          <Text style={styles.stageText}>{stageName}</Text>
           <Text style={styles.muted}>Report Date: {formatDate(report.report_date)}</Text>
         </View>
       </Card>
@@ -170,7 +143,8 @@ export function DailyReportScreen() {
         </View>
       </Card>
 
-      <ImageCard title="NDVI Visualization" url={ndviUrl} placeholderText="NDVI image unavailable" />
+      <ImageCard key={ndviUrl} title="NDVI Visualization" url={ndviUrl} placeholderText="NDVI image unavailable" />
+      <ImageCard key={satelliteUrl ? `satellite:${satelliteUrl}` : "satellite"} title="Satellite Image" url={satelliteUrl} placeholderText="Satellite image unavailable" />
 
       <Card style={styles.card}>
         <SectionHeader title="Crop Health Recommendation" />
@@ -183,7 +157,7 @@ export function DailyReportScreen() {
 function Header({ title, subtitle, onBack }: { title: string; subtitle: string; onBack: () => void }) {
   return (
     <View style={styles.headerRow}>
-      <Pressable style={styles.backButton} onPress={onBack} accessibilityLabel="Back to farm details">
+      <Pressable style={styles.backButton} onPress={onBack} accessibilityRole="button" accessibilityLabel="Back to farm details">
         <ArrowLeft size={20} color={palette.text} />
       </Pressable>
       <View style={styles.headerText}>
@@ -196,7 +170,8 @@ function Header({ title, subtitle, onBack }: { title: string; subtitle: string; 
 
 function RecommendationCard({ report }: { report: IrrigationReport }) {
   const status = report.recommendation?.irrigation_status || placeholder;
-  const color = getStatusColor(status);
+  const available = status.toLowerCase() !== "unavailable";
+  const color = available ? getStatusColor(status) : palette.muted;
   return (
     <Card style={[styles.recommendationCard, { borderColor: color, backgroundColor: `${color}14` }]}>
       <View style={styles.recommendationTop}>
@@ -204,13 +179,17 @@ function RecommendationCard({ report }: { report: IrrigationReport }) {
         <Text style={[styles.recommendationLabel, { color }]}>Irrigation Recommendation</Text>
       </View>
       <Text style={styles.recommendationStatus}>{status}</Text>
-      <Text style={styles.bodyText}>{report.recommendation?.recommendation || placeholder}</Text>
-      <View style={styles.grid}>
-        <Metric icon={<Timer size={18} color={color} />} label="Best Time" value={report.recommendation?.best_irrigation_time || placeholder} />
-        <Metric label="Soil Moisture" value={`${report.recommendation?.soil_moisture_level || placeholder} · ${formatNumber(report.recommendation?.soil_moisture_score, 0)}`} />
-        <Metric label="Estimated Water Required" value={formatLiters(report.recommendation?.estimated_water_required_liters)} />
-        <Metric label="Estimated Water Saved" value={formatLiters(report.recommendation?.estimated_water_saved_liters)} />
-      </View>
+      {available ? (
+        <>
+          <Text style={styles.bodyText}>{report.recommendation?.recommendation || placeholder}</Text>
+          <View style={styles.grid}>
+            <Metric icon={<Timer size={18} color={color} />} label="Best Time" value={report.recommendation?.best_irrigation_time || placeholder} />
+            <Metric label="Soil Moisture" value={`${report.recommendation?.soil_moisture_level || placeholder} · ${formatNumber(report.recommendation?.soil_moisture_score, 0)}`} />
+            <Metric label="Estimated Water Required" value={formatLiters(report.recommendation?.estimated_water_required_liters)} />
+            <Metric label="Estimated Water Saved" value={formatLiters(report.recommendation?.estimated_water_saved_liters)} />
+          </View>
+        </>
+      ) : <Text style={styles.bodyText}>Irrigation advice is unavailable for this report.</Text>}
       <View style={styles.generatedRow}>
         <CalendarDays size={15} color={palette.muted} />
         <Text style={styles.muted}>Generated: {formatDateTime(report.recommendation?.generated_at)}</Text>
@@ -219,13 +198,14 @@ function RecommendationCard({ report }: { report: IrrigationReport }) {
   );
 }
 
-function ImageCard({ title, url, placeholderText }: { title: string; url: string; placeholderText: string }) {
+function ImageCard({ title, url, placeholderText }: { title: string; url?: string; placeholderText: string }) {
+  const [failed, setFailed] = useState(false);
   return (
     <Card style={styles.card}>
       <SectionHeader title={title} />
-      {url ? (
+      {url && !failed ? (
         <ScrollView maximumZoomScale={3} minimumZoomScale={1} style={styles.imageZoom} contentContainerStyle={styles.imageZoomContent}>
-          <Image source={{ uri: url }} style={styles.reportImage} contentFit="cover" />
+          <Image source={{ uri: url }} accessibilityLabel={title} style={styles.reportImage} contentFit="cover" cachePolicy="none" onError={() => setFailed(true)} />
         </ScrollView>
       ) : (
         <View style={styles.imagePlaceholder}>
@@ -248,17 +228,17 @@ function Metric({ label, value, icon }: { label: string; value: string; icon?: R
 }
 
 function ProgressMetric({ label, value }: { label: string; value?: number | null }) {
-  const progress = Math.max(0, Math.min(100, Number(value ?? 0)));
-  const color = progress >= 65 ? palette.primary : progress >= 35 ? palette.warning : palette.danger;
+  const progress = typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null;
+  const color = (progress ?? 0) >= 65 ? palette.primary : (progress ?? 0) >= 35 ? palette.warning : palette.danger;
   return (
     <View style={styles.progressWrap}>
       <View style={styles.progressTop}>
         <Text style={styles.metricLabel}>{label}</Text>
-        <Text style={styles.progressValue}>{Number.isFinite(value as number) ? formatNumber(progress, 0) : placeholder}</Text>
+        <Text style={styles.progressValue}>{formatNumber(progress, 0)}</Text>
       </View>
-      <View style={styles.progressTrack}>
+      {progress !== null && <View style={styles.progressTrack}>
         <View style={[styles.progressFill, { width: `${progress}%`, backgroundColor: color }]} />
-      </View>
+      </View>}
     </View>
   );
 }
@@ -276,30 +256,6 @@ function DailySkeleton() {
     </View>
   );
 }
-
-const normalizeUrl = (raw?: string | null) => {
-  if (!raw || raw === "satellite_url") return "";
-  return raw.startsWith("http") ? raw : `${API_BASE_URL}${raw.startsWith("/") ? "" : "/"}${raw}`;
-};
-
-const getReportImageUrl = (
-  report: IrrigationReport,
-  farmName: string | undefined,
-  field: "satellite_image_url" | "ndvi_image_url",
-  fileName: "satellite.png" | "ndvi.png",
-) => {
-  const raw = report.satellite?.[field];
-  if (raw && raw !== fileName) {
-    return normalizeUrl(raw);
-  }
-
-  if (!farmName || !report.report_date) {
-    return normalizeUrl(raw);
-  }
-
-  const safeFarmName = farmName.replace(/[^\w-]/g, "_");
-  return `${API_BASE_URL}/output/ndvi_images/${safeFarmName}_${report.report_date}/${fileName}`;
-};
 
 const formatNumber = (value?: number | null, digits = 1) =>
   typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits > 0 ? 0 : 0 }) : placeholder;
@@ -322,17 +278,12 @@ const formatArea = (value?: number | null, unit?: string | null) => {
   return formatted === placeholder ? placeholder : `${formatted} ${unit || ""}`.trim();
 };
 
-const formatDate = (value?: string | null) => {
-  if (!value) return placeholder;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString(undefined, { day: "2-digit", month: "long", year: "numeric" });
-};
+const formatDate = (value?: string | null) => formatCalendarDate(value, { day: "2-digit", month: "long", year: "numeric" });
 
 const formatDateTime = (value?: string | null) => {
   if (!value) return placeholder;
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
+  if (Number.isNaN(date.getTime())) return placeholder;
   return date.toLocaleString(undefined, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 };
 
@@ -351,8 +302,8 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   backButton: {
-    width: 42,
-    height: 42,
+    width: 44,
+    height: 44,
     borderRadius: 14,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,

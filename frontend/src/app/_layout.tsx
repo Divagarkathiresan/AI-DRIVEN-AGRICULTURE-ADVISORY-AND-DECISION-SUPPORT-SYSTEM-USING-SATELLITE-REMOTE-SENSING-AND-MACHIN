@@ -3,26 +3,54 @@ import { Stack, ThemeProvider } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { ActivityIndicator, Text, View } from "react-native";
 
 import { useAppStore } from "@/store/appStore";
 import { ToastProvider } from "@/components/toast";
+import { apiConfigurationError } from "@/services/api/client";
+import { tokenExpiry } from "@/utils/authSession";
 
-SplashScreen.preventAutoHideAsync();
-SplashScreen.hideAsync().catch(() => undefined);
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: { retry: false, staleTime: 30_000 },
+    mutations: { retry: false },
+  },
+});
 
 export default function RootLayout() {
   const initializeAuth = useAppStore((state) => state.initializeAuth);
   const auth = useAppStore((state) => state.auth);
+  const logout = useAppStore((state) => state.logout);
   const [ready, setReady] = useState(false);
   useEffect(() => useAppStore.subscribe((session, previous) => {
-    if (session.auth.userId !== previous.auth.userId) queryClient.clear();
+    if (session.auth.accessToken !== previous.auth.accessToken) queryClient.clear();
   }), []);
   useEffect(() => {
-    initializeAuth().catch(() => undefined).finally(() => setReady(true));
+    void initializeAuth().finally(() => setReady(true));
   }, [initializeAuth]);
+
+  useEffect(() => {
+    if (ready || apiConfigurationError) void SplashScreen.hideAsync().catch(() => undefined);
+  }, [ready]);
+
+  useEffect(() => {
+    if (!auth.accessToken) return;
+    const expires = tokenExpiry(auth.accessToken) ?? 0;
+    const expireSession = () => { void logout().catch(() => undefined); };
+    const interval = setTimeout(expireSession, Math.max(0, Math.min(expires - Date.now(), 2_147_483_647)));
+    return () => clearTimeout(interval);
+  }, [auth.accessToken, logout]);
+
+  if (apiConfigurationError) {
+    return (
+      <View style={{ flex: 1, justifyContent: "center", padding: 24 }}>
+        <Text accessibilityRole="header" style={{ fontSize: 22, fontWeight: "700" }}>App configuration error</Text>
+        <Text accessibilityRole="alert">{apiConfigurationError}</Text>
+      </View>
+    );
+  }
 
   if (!ready) {
     return <View style={{ flex: 1, justifyContent: "center" }}><ActivityIndicator color="#2E7D32" /></View>;
@@ -52,6 +80,7 @@ export default function RootLayout() {
         >
           <Stack screenOptions={{ headerShown: false }}>
             <Stack.Screen name="index" />
+            <Stack.Screen name="+not-found" />
             <Stack.Protected guard={!auth.isAuthenticated}>
               <Stack.Screen name="login" />
               <Stack.Screen name="register" />

@@ -11,7 +11,8 @@ type GoogleMap = {
 };
 
 type GoogleMarker = {
-  setPosition: (location: { lat: number; lng: number }) => void;
+  addListener: GoogleMap["addListener"];
+  setMap: (map: GoogleMap | null) => void;
 };
 
 type GoogleMapsApi = {
@@ -51,11 +52,11 @@ const defaultLocation = { latitude: 20.5937, longitude: 78.9629 };
 export function FarmMap({ location, onLocationChange }: FarmMapProps) {
   const mapElementId = React.useId();
   const map = useRef<GoogleMap | null>(null);
-  const marker = useRef<GoogleMarker | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mapReady, setMapReady] = useState(false);
   const apiKey = Constants.expoConfig?.extra?.googleMapsWebApiKey as string | undefined;
-  const hasSelectedLocation = Number.isFinite(location.latitude) && Number.isFinite(location.longitude) && (location.latitude !== 0 || location.longitude !== 0);
+  const latitude = location?.latitude;
+  const longitude = location?.longitude;
 
   useEffect(() => {
     if (!apiKey) return;
@@ -92,20 +93,24 @@ export function FarmMap({ location, onLocationChange }: FarmMapProps) {
   }, [apiKey, mapElementId, onLocationChange]);
 
   useEffect(() => {
-    if (!mapReady || !hasSelectedLocation || !map.current || !window.google?.maps) return;
-    const position = { lat: location.latitude, lng: location.longitude };
-    if (marker.current) {
-      marker.current.setPosition(position);
-    } else {
-      marker.current = new window.google.maps.Marker({ map: map.current, position, draggable: true, title: "Farm location" });
-    }
+    const google = window.google;
+    if (!mapReady || latitude === undefined || longitude === undefined || !map.current || !google?.maps) return;
+    const position = { lat: latitude, lng: longitude };
+    const currentMarker = new google.maps.Marker({ map: map.current, position, draggable: true, title: "Farm location" });
+    const listener = currentMarker.addListener("dragend", (event) => {
+      if (event.latLng) onLocationChange(event.latLng.lat(), event.latLng.lng());
+    });
     map.current.panTo(position);
-  }, [hasSelectedLocation, location, mapReady]);
+    return () => {
+      google.maps.event.removeListener(listener);
+      currentMarker.setMap(null);
+    };
+  }, [latitude, longitude, mapReady, onLocationChange]);
 
   return (
     <View style={styles.container}>
-      <View nativeID={mapElementId} style={styles.map} />
-      <Text style={styles.text}>{!apiKey ? "Add GOOGLE_MAPS_WEB_API_KEY to .env.local to enable the web map." : error || "Click the map to place your farm location."}</Text>
+      {apiKey && !error && <View nativeID={mapElementId} style={styles.map} />}
+      <Text style={styles.text}>{!apiKey ? "Map unavailable. Enter coordinates manually or use GPS." : error || "Click the map or drag the marker to choose your farm location."}</Text>
     </View>
   );
 }

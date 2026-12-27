@@ -2,19 +2,23 @@ import { useRef, useState } from "react";
 import { Image, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, BadgeCheck, Bell, CircleUserRound, ClipboardList, MapPin, Phone, Search, ShieldCheck, ShoppingBasket, SlidersHorizontal, Sparkles, Store, Tag, X } from "lucide-react-native";
+import { ArrowUpRight, Bell, CircleUserRound, ClipboardList, MapPin, Phone, Search, ShieldCheck, ShoppingBasket, SlidersHorizontal, Sparkles, Store, Tag, X } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { useToast } from "@/components/toast";
 import { AppButton, Card, FieldInput, SectionHeader } from "@/components/ui";
 import {
-  ChoiceRow, LoadState, OrderList, PageControls, formatPrice, parseAmount, supplyQuery, supplyStyles,
+  ChoiceRow, LoadState, OrderList, PageControls, notificationsKey, supplyQuery, supplyStyles,
 } from "@/components/supply-chain/shared";
 import {
-  browseListings, getBuyerProfile, getListingDetail, getOrderNotifications, placeOrder, updateBuyerProfile, type Filters, type Profile,
+  browseListings, getBuyerProfile, getListingDetail, getOrderNotifications, placeOrder, updateBuyerProfile, type Filters, type OrderRequest, type Profile,
 } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
+import { formatPrice, formatQuantity, orderTotalMinor, parseAmount } from "@/components/supply-chain/logic";
+import { ApiError } from "@/services/api/client";
+import { confirmAction } from "@/utils/confirm";
+import { newSubmissionId } from "@/utils/submissionId";
 
 type BuyerTab = "home" | "market" | "orders" | "history" | "profile";
 const initialFilters: Filters = { crop: "", quality: "", location: "", min_price: "", max_price: "", sort: "newest", direction: "desc" };
@@ -29,14 +33,16 @@ export function BuyerPortalScreen() {
   const selectTab = (nextTab: BuyerTab) => {
     router.replace(`/buyer-portal?tab=${nextTab}` as never);
   };
-  const onLogout = async () => {
-    try {
+  const onLogout = useMutation({
+    mutationFn: async () => {
+      const confirmed = await confirmAction({ title: "Log out?", message: "You will need to sign in again to access your account.", confirmLabel: "Log out" });
+      if (!confirmed) return;
+
       await logout();
       router.replace("/login");
-    } catch (error) {
-      toast.show(error instanceof Error ? error.message : "Unable to log out.", "error");
-    }
-  };
+    },
+    onError: (error) => toast.show(error.message, "error"),
+  });
 
   return (
     <AppScreen navigation="buyer">
@@ -44,7 +50,7 @@ export function BuyerPortalScreen() {
       {tab === "market" && <Marketplace onOrder={() => selectTab("orders")} />}
       {tab === "orders" && <BuyerOrders />}
       {tab === "history" && <OrderList farmer={false} history />}
-      {tab === "profile" && <BuyerProfile onLogout={onLogout} />}
+      {tab === "profile" && <BuyerProfile onLogout={() => onLogout.mutate()} loggingOut={onLogout.isPending} />}
     </AppScreen>
   );
 }
@@ -73,7 +79,7 @@ function BuyerOrders() {
 function BuyerHome({ onExplore, onOrders }: { onExplore: () => void; onOrders: () => void }) {
   const userId = useAppStore((state) => state.auth.userId);
   const notifications = useQuery({
-    queryKey: [...supplyQuery(userId), "notifications"], queryFn: () => getOrderNotifications(), refetchInterval: 20_000,
+    queryKey: notificationsKey(userId), queryFn: () => getOrderNotifications(), refetchInterval: 20_000,
   });
   const unread = notifications.data?.items.filter((notification) => !notification.read).length ?? 0;
   return (
@@ -84,11 +90,10 @@ function BuyerHome({ onExplore, onOrders }: { onExplore: () => void; onOrders: (
           <Text style={styles.brandName}>AgriMarket</Text>
         </View>
         <View style={styles.headerActions}>
-          <Pressable style={styles.notificationButton} onPress={() => router.push("/notifications" as never)} accessibilityLabel="Open notifications">
+          <Pressable style={styles.notificationButton} onPress={() => router.push("/notifications" as never)} accessibilityRole="button" accessibilityLabel="Open notifications">
             <Bell size={19} color={palette.text} />
             {unread > 0 && <View style={styles.notificationBadge}><Text style={styles.notificationBadgeText}>{unread > 9 ? "9+" : unread}</Text></View>}
           </Pressable>
-          <View style={styles.verified}><BadgeCheck size={15} color={palette.primary} /><Text style={styles.verifiedText}>Verified trade</Text></View>
         </View>
       </View>
 
@@ -96,7 +101,7 @@ function BuyerHome({ onExplore, onOrders }: { onExplore: () => void; onOrders: (
         <View style={styles.heroAccent}><Sparkles size={18} color="#FFFFFF" /></View>
         <Text style={styles.heroEyebrow}>FRESH FROM THE FARM</Text>
         <Text style={styles.heroTitle}>Source better produce, closer to home.</Text>
-        <Text style={styles.heroText}>Compare verified crop listings and buy directly from growers.</Text>
+        <Text style={styles.heroText}>Compare crop listings and buy directly from growers.</Text>
         <AppButton title="Explore marketplace" variant="secondary" icon={<Search size={18} color={palette.primary} />} onPress={onExplore} style={styles.heroButton} />
       </Card>
 
@@ -119,7 +124,7 @@ function BuyerHome({ onExplore, onOrders }: { onExplore: () => void; onOrders: (
 }
 
 function BuyerAction({ title, body, icon, onPress }: { title: string; body: string; icon: React.ReactNode; onPress: () => void }) {
-  return <Pressable onPress={onPress} style={styles.actionCard}>
+  return <Pressable accessibilityRole="button" onPress={onPress} style={styles.actionCard}>
     <View style={styles.actionIcon}>{icon}</View>
     <Text style={styles.actionTitle}>{title}</Text>
     <Text style={styles.actionText}>{body}</Text>
@@ -161,7 +166,7 @@ function Marketplace({ onOrder }: { onOrder: () => void }) {
       <Card style={styles.filterCard}>
         <View style={styles.filterCardHeader}>
           <View style={styles.filterTitleRow}><View style={styles.filterIcon}><SlidersHorizontal size={18} color={palette.primary} /></View><View><Text style={styles.filterTitle}>Plan your purchase</Text><Text style={styles.filterSubtitle}>Search by crop, quality, location, or price.</Text></View></View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Clear all filters" onPress={() => { setDraft(initialFilters); setFilters(initialFilters); setPage(1); setError(""); }}><Text style={styles.clearText}>Clear</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Clear all filters" style={styles.clearButton} onPress={() => { setDraft(initialFilters); setFilters(initialFilters); setPage(1); setError(""); }}><Text style={styles.clearText}>Clear</Text></Pressable>
         </View>
         <View style={styles.filterSection}>
           <Text style={styles.filterLabel}>Where and what?</Text>
@@ -195,7 +200,7 @@ function Marketplace({ onOrder }: { onOrder: () => void }) {
           <Card key={listing.id} style={supplyStyles.card}>
             <SectionHeader title={`${listing.crop_name} · ${listing.variety}`} caption={`${listing.quality} · ${listing.location}`} />
             <Text style={supplyStyles.strong}>{formatPrice(listing.price)} per {listing.unit}</Text>
-            <Text style={supplyStyles.info}>{listing.quantity} {listing.unit} available</Text>
+            <Text style={supplyStyles.info}>{formatQuantity(listing.quantity)} {listing.unit} available</Text>
             <AppButton title="View crop" variant="secondary" onPress={() => setSelectedId(listing.id)} />
           </Card>
         ))}
@@ -213,49 +218,70 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
   const [deliveryAddress, setDeliveryAddress] = useState("");
   const [orderDialogVisible, setOrderDialogVisible] = useState(false);
   const [error, setError] = useState("");
-  const request = useRef<{ terms: string; id: string } | null>(null);
+  const request = useRef<OrderRequest | null>(null);
   const detail = useQuery({ queryKey: [...supplyQuery(userId), "detail", id], queryFn: () => getListingDetail(id) });
   const purchase = useMutation({
     mutationFn: placeOrder,
     onSuccess: (order) => {
+      request.current = null;
       toast.show(`Order placed for ${formatPrice(order.total_price)}.`, "success");
+      void queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
       setOrderDialogVisible(false);
       onOrder();
     },
-    onError: (failure) => setError(failure.message),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: supplyQuery(userId) }),
+    onError: async (failure) => {
+      if (!(failure instanceof ApiError) || failure.status !== 409) {
+        setError(failure.message);
+        return;
+      }
+      request.current = null;
+      const message = "The listing price, unit, or stock may have changed. Review the refreshed details before ordering again.";
+      setError(message);
+      toast.show(message, "error");
+      await queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
+    },
   });
   const listing = detail.data;
   const amount = parseAmount(quantity, 3);
-  const units = Number.isFinite(amount) ? Math.round(amount * 1000) : 0;
-  const priceMinor = listing ? Math.round(listing.price * 100) : 0;
-  const totalMinor = priceMinor * Math.floor(units / 1000) + Math.floor((priceMinor * (units % 1000) + 500) / 1000);
+  const totalMinor = listing && amount > 0 ? orderTotalMinor(amount, listing.price) : null;
 
   const submit = () => {
-    if (!listing || purchase.isPending) return;
-    if (units <= 0 || amount > listing.quantity) {
-      setError(`Enter a quantity up to ${listing.quantity} ${listing.unit} with at most 3 decimal places.`);
+    if (purchase.isPending) return;
+    const address = deliveryAddress.trim();
+    if (request.current?.quantity === amount && request.current.delivery_address === address) {
+      setError("");
+      purchase.mutate(request.current);
       return;
     }
-    const address = deliveryAddress.trim();
+    if (!listing || detail.isError || detail.isFetching) return;
+    if (!Number.isFinite(amount) || amount <= 0 || amount > listing.quantity) {
+      setError(`Enter a positive quantity up to ${formatQuantity(listing.quantity)} ${listing.unit} with at most 3 decimal places.`);
+      return;
+    }
     if (address.length < 5) {
       setError("Enter a delivery address with at least 5 characters.");
       return;
     }
-    const terms = JSON.stringify([amount, listing.price, listing.unit, address]);
-    if (request.current?.terms !== terms) {
-      request.current = { terms, id: `order_${Date.now()}_${Math.random().toString(36).slice(2)}` };
-    }
+    const payload = {
+      listing_id: id,
+      quantity: amount,
+      expected_price: listing.price,
+      expected_unit: listing.unit,
+      delivery_address: address,
+      request_id: newSubmissionId("order"),
+    };
+    request.current = payload;
     setError("");
-    purchase.mutate({
-      listing_id: id, quantity: amount, expected_price: listing.price, expected_unit: listing.unit,
-      delivery_address: address, request_id: request.current.id,
-    });
+    purchase.mutate(payload);
+  };
+
+  const closeDialog = () => {
+    if (!purchase.isPending) setOrderDialogVisible(false);
   };
 
   return (
     <>
-      <AppButton title="Back to marketplace" variant="ghost" onPress={onBack} />
+      <AppButton title="Back to marketplace" variant="ghost" onPress={onBack} loading={purchase.isPending} />
       <LoadState loading={detail.isPending} error={detail.error} retry={() => detail.refetch()}>
         {listing && (
           <Card style={supplyStyles.card}>
@@ -263,29 +289,29 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
             <SectionHeader title={`${listing.crop_name} · ${listing.variety}`} caption={listing.quality} />
             <Text style={supplyStyles.info}>{listing.description}</Text>
             <Text style={supplyStyles.info}>Location · {listing.location}</Text>
-            <Text style={supplyStyles.info}>Farmer · {listing.farmer.name || "Name unavailable"} · {listing.farmer.location}</Text>
+            <Text style={supplyStyles.info}>Farmer · {listing.farmer.name || "Name unavailable"} · {listing.farmer.location || "Location unavailable"}</Text>
             <Text style={supplyStyles.strong}>Price · {formatPrice(listing.price)} per {listing.unit}</Text>
-            <Text style={supplyStyles.info}>Available stock · {listing.quantity} {listing.unit}</Text>
+            <Text style={supplyStyles.info}>Available stock · {formatQuantity(listing.quantity)} {listing.unit}</Text>
             <AppButton title="Place order" onPress={() => { setError(""); setOrderDialogVisible(true); }} />
           </Card>
         )}
       </LoadState>
-      {listing && (
-        <Modal visible={orderDialogVisible} transparent animationType="fade" onRequestClose={() => setOrderDialogVisible(false)}>
+      {listing && !detail.isError && (
+        <Modal visible={orderDialogVisible} transparent animationType="fade" onRequestClose={closeDialog}>
           <View style={styles.modalOverlay}>
             <View style={styles.orderDialog}>
-              <Pressable style={styles.dialogCloseButton} onPress={() => setOrderDialogVisible(false)} accessibilityLabel="Close place order dialog">
+              <Pressable style={styles.dialogCloseButton} onPress={closeDialog} disabled={purchase.isPending} accessibilityRole="button" accessibilityLabel="Close place order dialog">
                 <X size={20} color={palette.text} />
               </Pressable>
               <Text style={styles.orderDialogTitle}>Place order</Text>
               <Text style={styles.orderDialogCaption}>Enter the quantity and address where the farmer should deliver your {listing.crop_name}.</Text>
               <FieldInput label={`Quantity to buy (${listing.unit})`} accessibilityLabel="Purchase quantity" value={quantity}
-                onChangeText={setQuantity} keyboardType="decimal-pad" />
+                onChangeText={setQuantity} editable={!purchase.isPending} keyboardType="decimal-pad" />
               <FieldInput label="Delivery address" accessibilityLabel="Delivery address" value={deliveryAddress}
-                onChangeText={setDeliveryAddress} maxLength={500} multiline numberOfLines={3} style={styles.addressInput} />
-              <Text style={supplyStyles.strong}>Total {formatPrice(totalMinor / 100)}</Text>
+                onChangeText={setDeliveryAddress} editable={!purchase.isPending} maxLength={500} multiline numberOfLines={3} style={styles.addressInput} />
+              {totalMinor !== null && <Text style={supplyStyles.strong}>Total {formatPrice(totalMinor / 100)}</Text>}
               {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
-              <AppButton title="Place order" loading={purchase.isPending} onPress={submit} />
+              <AppButton title="Place order" loading={purchase.isPending || detail.isFetching} onPress={submit} />
             </View>
           </View>
         </Modal>
@@ -294,7 +320,7 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
   );
 }
 
-function BuyerProfile({ onLogout }: { onLogout: () => void }) {
+function BuyerProfile({ onLogout, loggingOut }: { onLogout: () => void; loggingOut: boolean }) {
   const userId = useAppStore((state) => state.auth.userId);
   const queryKey = [...supplyQuery(userId), "profile"];
   const profile = useQuery({ queryKey, queryFn: getBuyerProfile });
@@ -303,7 +329,7 @@ function BuyerProfile({ onLogout }: { onLogout: () => void }) {
       <LoadState loading={profile.isPending} error={profile.error} retry={() => profile.refetch()}>
         {profile.data && <ProfileEditor profile={profile.data} queryKey={queryKey} />}
       </LoadState>
-      <AppButton title="Log out" variant="ghost" onPress={onLogout} />
+      <AppButton title="Log out" variant="ghost" loading={loggingOut} onPress={onLogout} />
     </>
   );
 }
@@ -313,10 +339,8 @@ const styles = StyleSheet.create({
   brandRow: { flexDirection: "row", alignItems: "center", gap: 9 },
   brandIcon: { width: 38, height: 38, borderRadius: 14, backgroundColor: palette.primary, alignItems: "center", justifyContent: "center" },
   brandName: { color: palette.text, fontSize: 18, fontWeight: "900" },
-  verified: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: palette.lightGreen, paddingHorizontal: 9, paddingVertical: 7, borderRadius: 14 },
-  verifiedText: { color: palette.primaryDark, fontSize: 11, fontWeight: "800" },
   headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
-  notificationButton: { width: 38, height: 38, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#E5EEE2" },
+  notificationButton: { width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#E5EEE2" },
   notificationBadge: { position: "absolute", top: -4, right: -4, minWidth: 17, height: 17, paddingHorizontal: 3, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: palette.danger },
   notificationBadgeText: { color: "#FFFFFF", fontSize: 9, fontWeight: "900" },
   heroCard: { backgroundColor: "#176A3A", borderColor: "#176A3A", padding: 24, gap: 12, overflow: "hidden" },
@@ -345,6 +369,7 @@ const styles = StyleSheet.create({
   filterIcon: { width: 38, height: 38, borderRadius: 14, backgroundColor: palette.lightGreen, alignItems: "center", justifyContent: "center" },
   filterTitle: { color: palette.text, fontSize: 16, fontWeight: "900" },
   filterSubtitle: { color: palette.muted, fontSize: 12, fontWeight: "600", marginTop: 2, lineHeight: 17 },
+  clearButton: { minHeight: 44, minWidth: 44, justifyContent: "center", alignItems: "center" },
   clearText: { color: palette.primary, fontSize: 13, fontWeight: "800", paddingTop: 4 },
   filterSection: { gap: 10 },
   filterLabel: { color: palette.text, fontWeight: "900", fontSize: 13 },
@@ -358,7 +383,7 @@ const styles = StyleSheet.create({
   ordersSubtitle: { color: palette.muted, fontSize: 12, marginTop: 2, fontWeight: "600" },
   modalOverlay: { flex: 1, backgroundColor: "rgba(21, 36, 20, 0.42)", alignItems: "center", justifyContent: "center", padding: 18 },
   orderDialog: { width: "100%", maxWidth: 430, borderRadius: 22, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: palette.border, paddingHorizontal: 18, paddingTop: 48, paddingBottom: 18, gap: 13 },
-  dialogCloseButton: { position: "absolute", top: 14, right: 14, width: 32, height: 32, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: palette.lightGreen },
+  dialogCloseButton: { position: "absolute", top: 10, right: 10, width: 44, height: 44, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: palette.lightGreen },
   orderDialogTitle: { color: palette.text, fontSize: 22, fontWeight: "900" },
   orderDialogCaption: { color: palette.muted, fontWeight: "600", lineHeight: 20 },
   addressInput: { minHeight: 72, textAlignVertical: "top" },
@@ -396,7 +421,7 @@ function ProfileEditor({ profile, queryKey }: { profile: Profile; queryKey: stri
       <Card style={styles.profileHero}>
         <View style={styles.profileAvatar}><CircleUserRound size={31} color="#FFFFFF" /></View>
         <View style={styles.profileHeroCopy}>
-          <Text style={styles.profileHeroName}>{profile.name || "Buyer"}</Text>
+          <Text style={styles.profileHeroName}>{profile.name || "Name unavailable"}</Text>
           <Text style={styles.profileHeroRole}>Buyer account · Verified</Text>
         </View>
         <ShieldCheck size={22} color="#BCE9B7" />
@@ -405,7 +430,7 @@ function ProfileEditor({ profile, queryKey }: { profile: Profile; queryKey: stri
         <Text style={styles.profileSectionTitle}>Account details</Text>
         <View style={styles.profileMeta}>
           <View style={styles.profileMetaIcon}><Phone size={16} color={palette.primary} /></View>
-          <View><Text style={styles.profileMetaLabel}>VERIFIED PHONE</Text><Text style={styles.profileMetaValue}>{profile.phone}</Text></View>
+          <View><Text style={styles.profileMetaLabel}>VERIFIED PHONE</Text><Text style={styles.profileMetaValue}>{profile.phone || "Phone unavailable"}</Text></View>
         </View>
         <View style={[styles.profileMeta, styles.profileMetaLast]}>
           <View style={styles.profileMetaIcon}><MapPin size={16} color={palette.primary} /></View>

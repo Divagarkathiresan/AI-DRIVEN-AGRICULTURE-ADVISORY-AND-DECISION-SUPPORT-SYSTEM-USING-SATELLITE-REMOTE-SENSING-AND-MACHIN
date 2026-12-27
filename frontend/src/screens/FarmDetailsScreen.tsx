@@ -1,28 +1,29 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bell, ChevronDown, ChevronLeft, ChevronRight, Leaf, MapPin, X } from "lucide-react-native";
-import { Animated, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, G, Line, Path, Polyline, Rect, Text as SvgText } from "react-native-svg";
 
 import { AppScreen } from "@/components/screen";
 import { Illustration } from "@/components/illustrations";
-import { AnimatedCard, AppButton, Card, SectionHeader } from "@/components/ui";
+import { AnimatedCard, AppButton, Card, FieldInput, SectionHeader } from "@/components/ui";
 import {
   calculateCarbonCredit,
-  fetchFarmIrrigationReport,
-  fetchFarmIrrigationReports,
+  carbonPractices,
+  fetchFarmIrrigationBulk,
   predictMarketPrice,
-  type CarbonCreditPayload,
+  type CarbonPracticeInputs,
   type CarbonCreditResult,
-  type MarketPredictionResult,
 } from "@/services/api";
+import { useFarmerFarms, useFarmReport, useFarmReports } from "@/hooks/use-farmer-data";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
-import { formatCropName, getCropLifecycle, getExpectedStageForDay } from "@/constants/cropLifecycle";
-import type { IrrigationReport } from "@/types/domain";
+import { formatCropName, getCropLifecycle, getExpectedStageForDay, getHarvestStatus } from "@/constants/cropLifecycle";
+import { cropDayOnDate, formatCalendarDate, indiaDateString, validateReportRange } from "@/utils/farmDates";
+import type { AreaUnit, IrrigationReport } from "@/types/domain";
 
-const placeholder = "--";
+const placeholder = "Unavailable";
 const DAYS_PER_PAGE = 5;
 
 type HealthPoint = {
@@ -31,79 +32,47 @@ type HealthPoint = {
   score: number;
 };
 
-const DEFAULT_MARKET = "Coimbatore, Tamil Nadu, India";
-const HARVEST_WINDOWS = [
-  { names: ["rice", "paddy"], startDay: 100, endDay: 140, label: "Rice / Paddy" },
-  { names: ["tomato"], startDay: 110, endDay: 120, label: "Tomato" },
-  { names: ["potato"], startDay: 100, endDay: 120, label: "Potato" },
-];
+const supportedCrops = ["Tomato", "Potato", "Pepper"] as const;
+
+function supportedCrop(crop?: string) {
+  return supportedCrops.find((item) => item.toLowerCase() === crop?.trim().toLowerCase());
+}
 
 export function FarmDetailsScreen() {
-  const params = useLocalSearchParams<{ farmId?: string; backToFarms?: string }>();
-  const selectedFarm = useAppStore((state) => state.selectedFarm);
+  const params = useLocalSearchParams<{ farmId?: string; backToFarms?: string; reportFilter?: string }>();
   const farmId = Array.isArray(params.farmId) ? params.farmId[0] : params.farmId;
-  const reportFilterParam = Array.isArray((params as { reportFilter?: string | string[] }).reportFilter)
-    ? (params as { reportFilter?: string[] }).reportFilter?.[0]
-    : (params as { reportFilter?: string }).reportFilter;
+  const reportFilterParam = Array.isArray(params.reportFilter) ? params.reportFilter[0] : params.reportFilter;
   const backToFarmsParam = Array.isArray(params.backToFarms) ? params.backToFarms[0] : params.backToFarms;
-  const todayReportDate = useMemo(() => getTodayDateString(), []);
-  const { data, error, isLoading, refetch } = useQuery({
-    queryKey: ["farm-irrigation", farmId, todayReportDate],
-    queryFn: () => fetchFarmIrrigationReport(farmId || "", todayReportDate),
-    enabled: Boolean(farmId),
-  });
-  const {
-    data: dailyReports = [],
-    error: dailyReportsError,
-    isLoading: dailyReportsLoading,
-    refetch: refetchDailyReports,
-  } = useQuery({
-    queryKey: ["farm-irrigation-reports", farmId],
-    queryFn: () => fetchFarmIrrigationReports(farmId || ""),
-    enabled: Boolean(farmId),
-    staleTime: 1000 * 60 * 5,
-  });
-  const [dailyPage, setDailyPage] = useState(0);
+  const todayReportDate = indiaDateString();
+  const farms = useFarmerFarms();
+  const farm = farms.data?.find((item) => (item._id || item.id) === farmId);
+  const { data, error, isLoading, refetch } = useFarmReport(farm ? farmId : undefined, todayReportDate);
+  const dailyReports = useFarmReports(farm ? farmId : undefined);
   const [marketDialogVisible, setMarketDialogVisible] = useState(false);
   const [carbonDialogVisible, setCarbonDialogVisible] = useState(false);
-  const [dismissedHarvestFarmId, setDismissedHarvestFarmId] = useState<string | null>(null);
+  const [dismissedHarvestId, setDismissedHarvestId] = useState<string | null>(null);
   const addHarvestNotification = useAppStore((state) => state.addHarvestNotification);
   const unreadNotifications = useAppStore((state) => state.notifications.filter((notification) => !notification.read).length);
-  const farmCrop = selectedFarm?.crop_name || data?.crop_name || "";
-  const farmArea = data?.water_requirement?.farm_area ?? selectedFarm?.area?.value ?? 0;
-  const farmAreaUnit = data?.water_requirement?.unit || selectedFarm?.area?.unit || "acre";
-  const displayedReports = useMemo(
-    () => mergeCurrentReport(dailyReports, data, farmId),
-    [dailyReports, data, farmId],
-  );
-  const maxCropDay = useMemo(
-    () =>
-      displayedReports.reduce((maxDay, report) => {
-        if (typeof report.crop_day !== "number" || !Number.isFinite(report.crop_day)) return maxDay;
-        return Math.max(maxDay, report.crop_day);
-      }, 0),
-    [displayedReports],
-  );
-  const canPredictMarketValue = maxCropDay >= 120;
-  const harvestStatus = useMemo(
-    () => getHarvestStatus(farmCrop, selectedFarm?.planting_date),
-    [farmCrop, selectedFarm?.planting_date],
-  );
-  const harvestDialogVisible = Boolean(harvestStatus && dismissedHarvestFarmId !== farmId);
+  const farmCrop = farm?.crop_name;
+  const plantingDate = farm?.planting_date;
+  const displayedReports = useMemo(() => mergeCurrentReport(dailyReports.data, data), [dailyReports.data, data]);
+  const cropDay = cropDayOnDate(plantingDate, todayReportDate);
+  const harvestStatus = getHarvestStatus(farmCrop, cropDay);
+  const harvestId = harvestStatus ? `harvest-${farmId}-${plantingDate?.slice(0, 10)}` : null;
+  const harvestDay = harvestStatus?.cropDay;
+  const cropLabel = formatCropName(farmCrop);
+  const lifecycle = getCropLifecycle(farmCrop);
+  const marketCrop = supportedCrop(farmCrop);
 
   useEffect(() => {
-    if (!farmId || !data) return;
-    refetchDailyReports();
-  }, [data, farmId, refetchDailyReports]);
-
-  useEffect(() => {
-    if (!farmId || !harvestStatus) return;
+    if (!farmId || !harvestId || harvestDay === undefined) return;
     addHarvestNotification({
+      id: harvestId,
       farmId,
       title: "Time to harvest",
-      message: `${harvestStatus.label} has reached its harvest window on day ${harvestStatus.daysSincePlanting}.`,
+      message: `${cropLabel} has reached its harvest window on day ${harvestDay}.`,
     });
-  }, [addHarvestNotification, farmId, harvestStatus]);
+  }, [addHarvestNotification, cropLabel, farmId, harvestDay, harvestId]);
 
   const goBack = () => {
     if (backToFarmsParam === "true") {
@@ -117,7 +86,21 @@ export function FarmDetailsScreen() {
     router.replace("/farms" as never);
   };
 
-  if (!farmId) {
+  if (farmId && farms.isPending) return <AppScreen><DetailsSkeleton /></AppScreen>;
+
+  if (farmId && farms.isError) {
+    return (
+      <AppScreen>
+        <Card style={styles.centerCard}>
+          <Text style={styles.errorTitle}>Unable to load farms</Text>
+          <Text style={styles.errorText}>{farms.error.message}</Text>
+          <AppButton title="Retry" onPress={() => farms.refetch()} />
+        </Card>
+      </AppScreen>
+    );
+  }
+
+  if (!farmId || !farm) {
     return (
       <AppScreen>
         <Text style={styles.title}>Farm not found</Text>
@@ -129,83 +112,91 @@ export function FarmDetailsScreen() {
   return (
     <AppScreen>
       <View style={styles.headerRow}>
-        <Pressable style={styles.backButton} onPress={goBack}>
+        <Pressable style={styles.backButton} accessibilityRole="button" accessibilityLabel="Back" onPress={goBack}>
           <ArrowLeft size={20} color={palette.text} />
         </Pressable>
         <View style={styles.headerText}>
           <Text style={styles.title}>Farm Details</Text>
-          <Text style={styles.subtitle}>{selectedFarm?.farm_name || data?.crop_name || "Monitoring report"}</Text>
+          <Text style={styles.subtitle}>{farm.farm_name || "Farm name unavailable"}</Text>
         </View>
-        <Pressable style={styles.notificationButton} onPress={() => router.push("/notifications" as never)} accessibilityLabel="Open notifications">
+        <Pressable style={styles.notificationButton} onPress={() => router.push("/notifications" as never)} accessibilityRole="button" accessibilityLabel="Open notifications">
           <Bell size={20} color={palette.text} />
           {unreadNotifications ? <View style={styles.notificationBadge}><Text style={styles.notificationBadgeText}>{unreadNotifications > 9 ? "9+" : unreadNotifications}</Text></View> : null}
         </Pressable>
       </View>
       
 
-      {isLoading ? <DetailsSkeleton /> : error ? (
-        <Card style={styles.centerCard}>
-          <Text style={styles.errorTitle}>Unable to Load Report</Text>
-          <Text style={styles.errorText}>{error.message || "Please try again in a moment."}</Text>
-          <AppButton title="Retry" onPress={() => refetch()} />
+      <AnimatedCard>
+        <Card style={styles.card}>
+          <SectionHeader title="Farm Details" />
+          <InfoRow label="Farm Area" value={formatNumber(farm.area?.value)} />
+          <InfoRow label="Farm Unit" value={farm.area?.unit || placeholder} />
+          <InfoRow label="Crop Name" value={farmCrop || placeholder} />
+          <InfoRow label="Location" value={formatLocation(farm.location)} icon={<MapPin size={16} color={palette.primary} />} />
+          {!lifecycle ? (
+            <Text style={styles.dailyMuted}>Lifecycle guidance is unavailable for {cropLabel}.</Text>
+          ) : cropDay === null ? (
+            <Text style={styles.dailyMuted}>{plantingDate && plantingDate.slice(0, 10) > todayReportDate
+              ? "The planting date is in the future." : "Planting date unavailable."}</Text>
+          ) : (
+            <InfoRow label="Crop Stage" value={getExpectedStageForDay(farmCrop, cropDay)?.name || "Post-harvest"} />
+          )}
+          {marketCrop && farm.area ? (
+            <AppButton title="Carbon credit" variant="secondary" onPress={() => setCarbonDialogVisible(true)} />
+          ) : (
+            <Text style={styles.dailyMuted}>{marketCrop ? "Farm area is unavailable for the carbon estimate." : "Carbon estimates are available for Tomato, Potato, and Pepper."}</Text>
+          )}
+          <AppButton title="Predict Market Value" onPress={() => setMarketDialogVisible(true)} />
         </Card>
-      ) : (
-        <>
-          <AnimatedCard>
-            <Card style={styles.card}>
-              <SectionHeader title="Farm Details" />
-              <InfoRow label="Farm Area" value={formatNumber(data?.water_requirement?.farm_area ?? selectedFarm?.area?.value)} />
-              <InfoRow label="Farm Unit" value={data?.water_requirement?.unit || selectedFarm?.area?.unit || placeholder} />
-              <InfoRow label="Crop Name" value={data?.crop_name || selectedFarm?.crop_name || placeholder} />
-              <InfoRow label="Location" value={formatLocation(selectedFarm?.location, data?.location)} icon={<MapPin size={16} color={palette.primary} />} />
-              <AppButton title="Carbon credit" variant="secondary" onPress={() => setCarbonDialogVisible(true)} />
-              {canPredictMarketValue ? (
-                <AppButton title="Predict Market Value" onPress={() => setMarketDialogVisible(true)} />
-              ) : null}
-            </Card>
-          </AnimatedCard>
+      </AnimatedCard>
 
-          <AnimatedCard delay={360}>
-            <CropHealthScoreChart reports={displayedReports} isLoading={dailyReportsLoading && displayedReports.length === 0} />
-          </AnimatedCard>
+      {isLoading ? (
+        <Text style={styles.dailyMuted}>Loading today’s irrigation report…</Text>
+      ) : error ? (
+        <Card style={styles.centerCard}>
+          <Text style={styles.errorTitle}>Unable to load today’s report</Text>
+          <Text style={styles.errorText}>{error.message}</Text>
+          <AppButton title="Retry today’s report" onPress={() => refetch()} />
+        </Card>
+      ) : null}
 
-          <AnimatedCard delay={300}>
-            <DailyReportsSection
-              farmId={farmId}
-              farmCrop={farmCrop}
-              reports={displayedReports}
-              isLoading={dailyReportsLoading && displayedReports.length === 0}
-              error={dailyReportsError as Error | null}
-              page={dailyPage}
-              initialFilter={reportFilterParam}
-              onPageChange={setDailyPage}
-              onRetry={() => refetchDailyReports()}
-            />
-          </AnimatedCard>
-          <MarketValueDialog
-            visible={marketDialogVisible}
-            crop={farmCrop}
-            onClose={() => setMarketDialogVisible(false)}
-          />
-          <CarbonCreditDialog
-            visible={carbonDialogVisible}
-            farmId={farmId}
-            crop={farmCrop}
-            farmArea={farmArea}
-            areaUnit={farmAreaUnit}
-            irrigationType={selectedFarm?.irrigation_type}
-            onClose={() => setCarbonDialogVisible(false)}
-          />
-          {harvestStatus ? (
-            <HarvestCelebrationDialog
-              visible={harvestDialogVisible}
-              crop={harvestStatus.label}
-              daysSincePlanting={harvestStatus.daysSincePlanting}
-              harvestRange={`${harvestStatus.startDay}–${harvestStatus.endDay} days`}
-              onClose={() => setDismissedHarvestFarmId(farmId)}
-            />
-          ) : null}
-        </>
+      <AnimatedCard delay={360}>
+        <CropHealthScoreChart key={farmId} reports={displayedReports} plantingDate={plantingDate} isLoading={dailyReports.isLoading && displayedReports.length === 0} />
+      </AnimatedCard>
+
+      <AnimatedCard delay={300}>
+        <DailyReportsSection
+          key={farmId}
+          farmId={farmId}
+          farmCrop={farmCrop}
+          plantingDate={plantingDate}
+          reports={displayedReports}
+          isLoading={dailyReports.isLoading && displayedReports.length === 0}
+          error={dailyReports.error}
+          initialFilter={reportFilterParam}
+          onRetry={() => dailyReports.refetch()}
+        />
+      </AnimatedCard>
+      {marketDialogVisible && <MarketValueDialog key={farmId} crop={farmCrop} onClose={() => setMarketDialogVisible(false)} />}
+      {carbonDialogVisible && marketCrop && farm.area && (
+        <CarbonCreditDialog
+          key={farmId}
+          farmId={farmId}
+          crop={marketCrop}
+          farmArea={farm.area.value}
+          areaUnit={farm.area.unit}
+          irrigationType={farm.irrigation_type}
+          onClose={() => setCarbonDialogVisible(false)}
+        />
+      )}
+      {harvestStatus && harvestId && (
+        <HarvestCelebrationDialog
+          visible={dismissedHarvestId !== harvestId}
+          crop={cropLabel}
+          daysSincePlanting={harvestStatus.cropDay}
+          harvestRange={`${harvestStatus.stage.start}–${harvestStatus.stage.end} days`}
+          onClose={() => setDismissedHarvestId(harvestId)}
+        />
       )}
     </AppScreen>
   );
@@ -241,7 +232,7 @@ function HarvestCelebrationDialog({
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.modalOverlay}>
         <View style={styles.harvestDialog}>
-          <Pressable style={styles.dialogCloseButton} onPress={onClose} accessibilityLabel="Close harvest celebration">
+          <Pressable style={styles.dialogCloseButton} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close harvest celebration">
             <X size={20} color={palette.text} />
           </Pressable>
           <View style={styles.confettiLayer} pointerEvents="none">
@@ -278,61 +269,98 @@ function TractorIllustration() {
   );
 }
 
-function CarbonCreditDialog({
-  visible,
-  farmId,
-  crop,
-  farmArea,
-  areaUnit,
-  irrigationType,
-  onClose,
-}: {
-  visible: boolean;
+const practiceLabels: Record<keyof CarbonPracticeInputs, string> = {
+  irrigation_method: "Irrigation method",
+  fertilizer_type: "Fertilizer type",
+  tillage_practice: "Tillage practice",
+  residue_management: "Residue management",
+};
+
+function CarbonCreditDialog({ farmId, crop, farmArea, areaUnit, irrigationType, onClose }: {
   farmId: string;
   crop: string;
   farmArea: number;
-  areaUnit: string;
-  irrigationType?: string;
+  areaUnit: AreaUnit;
+  irrigationType?: string | null;
   onClose: () => void;
 }) {
-  const mutation = useMutation<CarbonCreditResult, Error, CarbonCreditPayload>({ mutationFn: calculateCarbonCredit });
-  const result = mutation.data ?? null;
+  const [practices, setPractices] = useState<Partial<CarbonPracticeInputs>>(() => ({
+    irrigation_method: carbonPractices.irrigation_method.find((method) => method.toLowerCase() === irrigationType?.trim().toLowerCase()),
+  }));
+  const [fertilizer, setFertilizer] = useState("");
+  const [water, setWater] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+  const pending = useRef(false);
+  const mutation = useMutation({
+    mutationFn: calculateCarbonCredit,
+    onSettled: () => { pending.current = false; },
+  });
+  const { irrigation_method, fertilizer_type, tillage_practice, residue_management } = practices;
+  const fertilizerKg = Number(fertilizer);
+  const waterLitres = Number(water);
+  const validFertilizer = Boolean(fertilizer.trim()) && Number.isFinite(fertilizerKg) && fertilizerKg >= 0;
+  const validWater = Boolean(water.trim()) && Number.isFinite(waterLitres) && waterLitres >= 0;
+  const completePractices = irrigation_method && fertilizer_type && tillage_practice && residue_management;
+  const validArea = Number.isFinite(farmArea) && farmArea > 0 && (areaUnit === "acre" || areaUnit === "hectare");
 
-  const loadCarbonCredit = () => {
-    mutation.reset();
+  const calculate = () => {
+    if (pending.current) return;
+    setSubmitted(true);
+    if (!validArea || !completePractices || !validFertilizer || !validWater) return;
+    pending.current = true;
     mutation.mutate({
       farm_id: farmId,
-      crop: formatCropName(crop),
-      farm_area: Number(farmArea),
-      area_unit: areaUnit || "acre",
-      // The current farm records only retain irrigation type. These baseline values
-      // satisfy the existing API contract without changing any backend behavior.
-      irrigation_method: normalizeIrrigationMethod(irrigationType),
-      fertilizer_type: "Chemical",
-      tillage_practice: "Conventional",
-      residue_management: "Burned",
-      fertilizer_quantity_kg: 0,
-      water_usage_liters_per_day: 0,
+      crop,
+      farm_area: farmArea,
+      area_unit: areaUnit,
+      irrigation_method,
+      fertilizer_type,
+      tillage_practice,
+      residue_management,
+      fertilizer_quantity_kg: fertilizerKg,
+      water_usage_liters_per_day: waterLitres,
     });
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} onShow={loadCarbonCredit}>
+    <Modal visible transparent animationType="fade" onRequestClose={() => { if (!pending.current) onClose(); }}>
       <View style={styles.modalOverlay}>
         <View style={styles.carbonDialog}>
-          <Pressable style={styles.dialogCloseButton} onPress={onClose} accessibilityLabel="Close carbon credit dialog">
+          <Pressable style={styles.dialogCloseButton} disabled={mutation.isPending} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close carbon credit dialog">
             <X size={20} color={palette.text} />
           </Pressable>
           <View style={styles.carbonDialogHeader}>
             <View style={styles.carbonIconWrap}><Leaf size={23} color={palette.primary} /></View>
             <Text style={styles.dialogTitle}>Carbon Credit Score</Text>
-            <Text style={styles.dialogSubtitle}>Estimated for {formatCropName(crop)} · {formatNumber(farmArea)} {areaUnit}</Text>
+            <Text style={styles.dialogSubtitle}>{crop} · {formatNumber(farmArea)} {areaUnit}</Text>
           </View>
-          {mutation.isPending ? (
-            <View style={styles.carbonLoading}><Text style={styles.carbonLoadingText}>Calculating your farm’s carbon potential...</Text></View>
-          ) : null}
-          {mutation.error ? <Text style={styles.dialogError}>{mutation.error.message || "Unable to calculate carbon credit."}</Text> : null}
-          {result ? <CarbonCreditResultView result={result} /> : null}
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.carbonForm}>
+            {(Object.keys(carbonPractices) as (keyof CarbonPracticeInputs)[]).map((field) => (
+              <View style={styles.dialogField} key={field} accessibilityRole="radiogroup" accessibilityLabel={practiceLabels[field]}>
+                <Text style={styles.dialogLabel}>{practiceLabels[field]}</Text>
+                <View style={styles.practiceChoices}>
+                  {carbonPractices[field].map((option) => (
+                    <Pressable key={option} accessibilityRole="radio" accessibilityState={{ checked: practices[field] === option }}
+                      style={[styles.practiceChoice, practices[field] === option && styles.activeFilterOption]}
+                      disabled={mutation.isPending} onPress={() => { mutation.reset(); setPractices((previous) => ({ ...previous, [field]: option })); }}>
+                      <Text style={[styles.dialogLabel, practices[field] === option && styles.activeFilterOptionText]}>{option}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ))}
+            {submitted && !completePractices && <Text style={styles.dialogError}>Choose an option for each practice.</Text>}
+            <FieldInput label="Fertilizer used (kg)" keyboardType="decimal-pad" value={fertilizer} editable={!mutation.isPending}
+              onChangeText={(value) => { mutation.reset(); setFertilizer(value); }}
+              error={submitted && !validFertilizer ? "Enter zero or a positive amount." : undefined} />
+            <FieldInput label="Water used (litres per day)" keyboardType="decimal-pad" value={water} editable={!mutation.isPending}
+              onChangeText={(value) => { mutation.reset(); setWater(value); }}
+              error={submitted && !validWater ? "Enter zero or a positive amount." : undefined} />
+            {!validArea && <Text style={styles.dialogError}>A valid farm area is unavailable.</Text>}
+            <AppButton title="Calculate" loading={mutation.isPending} disabled={!validArea} onPress={calculate} />
+            {mutation.error && <Text accessibilityRole="alert" style={styles.dialogError}>{mutation.error.message}</Text>}
+            {mutation.data && <CarbonCreditResultView result={mutation.data} />}
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -340,21 +368,21 @@ function CarbonCreditDialog({
 }
 
 function CarbonCreditResultView({ result }: { result: CarbonCreditResult }) {
-  const unit = result.unit || "tCO2e";
+  const unit = result.unit || placeholder;
   return (
     <View style={styles.carbonResult}>
       <View style={styles.carbonScoreCard}>
         <Text style={styles.carbonScoreLabel}>ESTIMATED CREDIT POTENTIAL</Text>
         <Text style={styles.carbonScoreValue}>{formatNumber(result.estimated_carbon_credit_potential, 2)}</Text>
         <Text style={styles.carbonScoreUnit}>{unit}</Text>
-        <View style={styles.carbonStatusPill}><Text style={styles.carbonStatusText}>{result.carbon_status}</Text></View>
+        <View style={styles.carbonStatusPill}><Text style={styles.carbonStatusText}>{result.carbon_status || placeholder}</Text></View>
       </View>
       <View style={styles.carbonMetrics}>
         <CarbonMetric label="Baseline emissions" value={result.baseline_emission_tco2e} unit={unit} />
         <CarbonMetric label="Project emissions" value={result.project_emission_tco2e} unit={unit} />
         <CarbonMetric label="CO₂e reduction" value={result.estimated_co2e_reduction_tco2e} unit={unit} highlight />
       </View>
-      <Text style={styles.carbonNotice}>This is an advisory estimate, not an official carbon-credit verification or issuance.</Text>
+      <Text style={styles.carbonNotice}>This advisory estimate uses simplified farm-practice factors.</Text>
     </View>
   );
 }
@@ -368,88 +396,46 @@ function CarbonMetric({ label, value, unit, highlight }: { label: string; value:
   );
 }
 
-function MarketValueDialog({ visible, crop, onClose }: { visible: boolean; crop: string; onClose: () => void }) {
-  const [market, setMarket] = useState(DEFAULT_MARKET);
-  const [variety, setVariety] = useState("");
-  const [varietyOpen, setVarietyOpen] = useState(false);
-  const varietyOptions = useMemo(() => getVarietyOptions(crop), [crop]);
-  const mutation = useMutation<MarketPredictionResult, Error, { crop: string; market: string; variety: string }>({
+function MarketValueDialog({ crop, onClose }: { crop?: string; onClose: () => void }) {
+  const cropName = supportedCrop(crop);
+  const pending = useRef(false);
+  const mutation = useMutation({
     mutationFn: predictMarketPrice,
+    onSettled: () => { pending.current = false; },
   });
-  const prediction = mutation.data ?? null;
-
-  const resetDialog = () => {
-    setMarket(DEFAULT_MARKET);
-    setVariety(varietyOptions[0]);
-    setVarietyOpen(false);
-    mutation.reset();
-  };
-
-  const runPrediction = () => {
-    const cropName = formatCropName(crop || "Potato");
-    const marketName = market.trim() || DEFAULT_MARKET;
-    const varietyName = variety || varietyOptions[0];
-    mutation.mutate({ crop: cropName, market: marketName, variety: varietyName });
-  };
+  const prediction = mutation.data;
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} onShow={resetDialog}>
+    <Modal visible transparent animationType="fade" onRequestClose={() => { if (!pending.current) onClose(); }}>
       <View style={styles.modalOverlay}>
         <View style={styles.marketDialog}>
-          <Pressable style={styles.dialogCloseButton} onPress={onClose} accessibilityLabel="Close market value dialog">
+          <Pressable style={styles.dialogCloseButton} disabled={mutation.isPending} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close market value dialog">
             <X size={20} color={palette.text} />
           </Pressable>
           <Text style={styles.dialogTitle}>Predict Market Value</Text>
-          <Text style={styles.dialogSubtitle}>Crop: {formatCropName(crop || "Potato")}</Text>
-          <View style={styles.dialogField}>
-            <Text style={styles.dialogLabel}>Market / Location</Text>
-            <TextInput
-              value={market}
-              onChangeText={setMarket}
-              placeholder={DEFAULT_MARKET}
-              placeholderTextColor="#8C9685"
-              style={styles.dialogInput}
-            />
-          </View>
-          <View style={styles.dialogField}>
-            <Text style={styles.dialogLabel}>Variety</Text>
-            <Pressable style={styles.varietySelect} onPress={() => setVarietyOpen((value) => !value)} accessibilityLabel="Select variety">
-              <Text style={styles.varietySelectText}>{variety || varietyOptions[0]}</Text>
-              <ChevronDown size={18} color={palette.primary} />
-            </Pressable>
-            {varietyOpen ? (
-              <View style={styles.varietyMenu}>
-                {varietyOptions.map((option) => {
-                  const active = option === (variety || varietyOptions[0]);
-                  return (
-                    <Pressable
-                      key={option}
-                      style={[styles.varietyOption, active && styles.activeVarietyOption]}
-                      onPress={() => {
-                        setVariety(option);
-                        setVarietyOpen(false);
-                      }}
-                    >
-                      <Text style={[styles.varietyOptionText, active && styles.activeVarietyOptionText]}>{option}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ) : null}
-          </View>
-          <AppButton title="Predict" loading={mutation.isPending} onPress={runPrediction} />
-          {mutation.error ? <Text style={styles.dialogError}>{mutation.error.message || "Unable to predict market price."}</Text> : null}
-          {prediction ? (
+          <Text style={styles.dialogSubtitle}>{formatCropName(crop)}</Text>
+          {cropName ? (
+            <AppButton title="Predict" loading={mutation.isPending} onPress={() => {
+              if (pending.current) return;
+              pending.current = true;
+              mutation.mutate({ crop: cropName });
+            }} />
+          ) : <Text style={styles.dialogSubtitle}>Market prices are available for Tomato, Potato, and Pepper.</Text>}
+          {mutation.error && <Text accessibilityRole="alert" style={styles.dialogError}>{mutation.error.message}</Text>}
+          {prediction && (
             <View style={styles.predictionBox}>
               <Text style={styles.predictionHeading}>Market Value Prediction</Text>
-              <PredictionRow label="Crop" value={prediction.crop} />
-              <PredictionRow label="Market" value={prediction.market} />
-              <PredictionRow label="Variety" value={prediction.variety} />
-              <PredictionRow label="Current Price" value={`₹${prediction.current_price.toFixed(2)}`} />
-              <PredictionRow label="Predicted Price" value={`₹${prediction.predicted_price.toFixed(2)}`} highlight />
-              <PredictionRow label="Prediction Date" value={prediction.prediction_date} />
+              {prediction.is_stale && <Text accessibilityRole="alert" style={styles.dialogError}>Price history is more than seven days old. This estimate is based on that historical data.</Text>}
+              <PredictionRow label="Scope" value={prediction.scope || placeholder} />
+              <PredictionRow label="Unit" value={prediction.unit || placeholder} />
+              <PredictionRow label="Latest daily average" value={formatNumber(prediction.current_price, 2)} />
+              <PredictionRow label="Predicted price" value={formatNumber(prediction.predicted_price, 2)} highlight />
+              <PredictionRow label="Data as of" value={formatCalendarDate(prediction.data_as_of, { dateStyle: "medium" })} />
+              <PredictionRow label="Prediction date" value={formatCalendarDate(prediction.prediction_date, { dateStyle: "medium" })} />
+              <PredictionRow label="Typical error" value={typeof prediction.typical_error_percent === "number" && Number.isFinite(prediction.typical_error_percent)
+                ? `${formatNumber(prediction.typical_error_percent, 2)}%` : placeholder} />
             </View>
-          ) : null}
+          )}
         </View>
       </View>
     </Modal>
@@ -468,24 +454,59 @@ function PredictionRow({ label, value, highlight }: { label: string; value: stri
 function DailyReportsSection({
   farmId,
   farmCrop,
+  plantingDate,
   reports,
   isLoading,
   error,
-  page,
   initialFilter,
-  onPageChange,
   onRetry,
 }: {
   farmId: string;
   farmCrop?: string;
+  plantingDate?: string | null;
   reports: IrrigationReport[];
   isLoading: boolean;
   error: Error | null;
-  page: number;
   initialFilter?: string;
-  onPageChange: (page: number) => void;
   onRetry: () => void;
 }) {
+  const queryClient = useQueryClient();
+  const userId = useAppStore((state) => state.auth.userId);
+  const [requestedPage, setPage] = useState(0);
+  const [showRange, setShowRange] = useState(false);
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [rangeError, setRangeError] = useState<string | null>(null);
+  const rangePending = useRef(false);
+  const range = useMutation({
+    mutationFn: ({ start, end }: { start: string; end: string }) => fetchFarmIrrigationBulk(farmId, start, end),
+    onSuccess: (results) => {
+      if (useAppStore.getState().auth.userId !== userId) return;
+      for (const item of results) {
+        if (item.status === "success") {
+          queryClient.setQueryData(["farm-irrigation", userId, farmId, item.date], item.report);
+        }
+      }
+      void queryClient.invalidateQueries({ queryKey: ["farm-irrigation-reports", userId, farmId] });
+    },
+    onSettled: () => { rangePending.current = false; },
+  });
+  const generateRange = () => {
+    if (rangePending.current) return;
+    const start = startDate.trim();
+    const end = endDate.trim();
+    const error = validateReportRange(start, end);
+    setRangeError(error);
+    if (error) return;
+    rangePending.current = true;
+    setPage(0);
+    range.mutate({ start, end });
+  };
+  const combinedReports = useMemo(() => {
+    const rangeReports = range.data?.flatMap((item) => item.status === "success" ? [item.report] : []);
+    const byDate = new Map([...reports, ...(rangeReports ?? [])].map((report) => [report.report_date, report]));
+    return [...byDate.values()].sort((a, b) => a.report_date.localeCompare(b.report_date));
+  }, [range.data, reports]);
   const lifecycle = getCropLifecycle(farmCrop);
   const cropLabel = formatCropName(farmCrop);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -497,23 +518,18 @@ function DailyReportsSection({
   }, [lifecycle]);
   const selectedOption = filterOptions.find((option) => option.value === selectedFilter) || filterOptions[0];
   const filteredReports = useMemo(() => {
-    if (selectedFilter === "all") return reports;
+    if (!lifecycle || selectedFilter === "all") return combinedReports;
     const stageName = selectedFilter.replace(/^stage:/, "");
-    return reports.filter((report) => {
-      const expectedStage = getExpectedStageForDay(farmCrop, report.crop_day);
-      return report.crop_stage === stageName || expectedStage?.name === stageName;
+    return combinedReports.filter((report) => {
+      const expectedStage = getExpectedStageForDay(farmCrop, cropDayOnDate(plantingDate, report.report_date));
+      return expectedStage?.name === stageName;
     });
-  }, [farmCrop, reports, selectedFilter]);
+  }, [combinedReports, farmCrop, lifecycle, plantingDate, selectedFilter]);
+  const maxPage = Math.max(0, Math.ceil(filteredReports.length / DAYS_PER_PAGE) - 1);
+  const page = Math.min(requestedPage, maxPage);
   const start = page * DAYS_PER_PAGE;
   const visibleReports = filteredReports.slice(start, start + DAYS_PER_PAGE);
-  const maxPage = Math.max(0, Math.ceil(filteredReports.length / DAYS_PER_PAGE) - 1);
-  const selectedDay = visibleReports[0]?.crop_day ?? null;
-
-  useEffect(() => {
-    if (page > maxPage) {
-      onPageChange(maxPage);
-    }
-  }, [maxPage, onPageChange, page]);
+  const selectedDate = visibleReports[0]?.report_date;
 
   useEffect(() => {
     fade.setValue(0.65);
@@ -523,17 +539,16 @@ function DailyReportsSection({
   const selectFilter = (value: string) => {
     setSelectedFilter(value);
     setFilterOpen(false);
-    onPageChange(0);
+    setPage(0);
   };
 
   const openReport = (report: IrrigationReport) => {
-    if (typeof report.crop_day !== "number") return;
+    if (!report.report_date) return;
     router.push({
       pathname: "/daily-report" as never,
       params: {
         farmId,
-        cropDay: String(report.crop_day),
-        reportDate: report.report_date || "",
+        reportDate: report.report_date,
         reportFilter: selectedFilter,
       },
     });
@@ -541,14 +556,26 @@ function DailyReportsSection({
 
   return (
     <Card style={styles.dailyCard}>
-      <SectionHeader title="Daily Irrigation Reports" caption="Reports are loaded from the backend and shown five days at a time." />
+      <SectionHeader title="Daily Irrigation Reports" />
+      <AppButton title={showRange ? "Hide date range" : "Generate reports for a date range"} variant="secondary" onPress={() => setShowRange((value) => !value)} />
+      {showRange && (
+        <View style={styles.dialogField}>
+          <FieldInput label="Start date" placeholder="YYYY-MM-DD" value={startDate} onChangeText={setStartDate} editable={!range.isPending} />
+          <FieldInput label="End date" placeholder="YYYY-MM-DD" value={endDate} onChangeText={setEndDate} editable={!range.isPending} />
+          <AppButton title="Generate reports" loading={range.isPending} onPress={generateRange} />
+          {(rangeError || range.error) && <Text accessibilityRole="alert" style={styles.dialogError}>{rangeError || range.error?.message}</Text>}
+          {range.data?.filter((item) => item.status === "error").map((item) => (
+            <Text key={item.date} style={styles.dialogError}>Report unavailable for {formatReportDate(item.date)}. {item.detail}</Text>
+          ))}
+        </View>
+      )}
       <View style={styles.lifecycleBox}>
         <View style={styles.lifecycleHeader}>
           <View>
             <Text style={styles.lifecycleEyebrow}>Crop Lifecycle</Text>
             <Text style={styles.lifecycleTitle}>{cropLabel}</Text>
           </View>
-          <Pressable style={styles.filterButton} onPress={() => setFilterOpen((value) => !value)} accessibilityLabel="Select report filter">
+          <Pressable style={styles.filterButton} onPress={() => setFilterOpen((value) => !value)} accessibilityRole="button" accessibilityLabel="Select report filter">
             <Text style={styles.filterButtonText} numberOfLines={1}>{selectedOption.label}</Text>
             <ChevronDown size={18} color={palette.primary} />
           </Pressable>
@@ -558,7 +585,7 @@ function DailyReportsSection({
             {filterOptions.map((option) => {
               const active = option.value === selectedFilter;
               return (
-                <Pressable key={option.value} style={[styles.filterOption, active && styles.activeFilterOption]} onPress={() => selectFilter(option.value)}>
+                <Pressable key={option.value} style={[styles.filterOption, active && styles.activeFilterOption]} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => selectFilter(option.value)}>
                   <Text style={[styles.filterOptionText, active && styles.activeFilterOptionText]}>{option.label}</Text>
                 </Pressable>
               );
@@ -578,7 +605,7 @@ function DailyReportsSection({
           <Text style={styles.errorText}>Please try again.</Text>
           <AppButton title="Retry" onPress={onRetry} />
         </View>
-      ) : reports.length === 0 ? (
+      ) : combinedReports.length === 0 ? (
         <Text style={styles.dailyMuted}>No daily irrigation reports available.</Text>
       ) : filteredReports.length === 0 ? (
         <View style={styles.noDaysState}>
@@ -591,27 +618,27 @@ function DailyReportsSection({
           <Animated.View style={[styles.dayNav, { opacity: fade }]}>
             <Pressable
               disabled={page === 0}
-              onPress={() => onPageChange(Math.max(0, page - 1))}
+              onPress={() => setPage(Math.max(0, page - 1))}
               style={[styles.arrowButton, page === 0 && styles.disabledArrow]}
-              accessibilityLabel="Previous report days"
+              accessibilityRole="button" accessibilityLabel="Previous report days"
             >
               <ChevronLeft size={20} color={page === 0 ? palette.caption : palette.primary} />
             </Pressable>
             <View style={styles.dayButtons}>
-              {visibleReports.map((report, index) => {
-                const active = report.crop_day === selectedDay;
+              {visibleReports.map((report) => {
+                const active = report.report_date === selectedDate;
                 return (
-                  <Pressable key={getReportKey(report, index)} style={[styles.dayButton, active && styles.activeDayButton]} onPress={() => openReport(report)}>
-                    <Text style={[styles.dayText, active && styles.activeDayText]}>{formatDayButtonLabel(report)}</Text>
+                  <Pressable key={`${report.farm_id}:${report.report_date}`} accessibilityRole="button" accessibilityLabel={`Open report for ${formatReportDate(report.report_date)}`} style={[styles.dayButton, active && styles.activeDayButton]} onPress={() => openReport(report)}>
+                    <Text style={[styles.dayText, active && styles.activeDayText]}>{formatDayButtonLabel(report, plantingDate)}</Text>
                   </Pressable>
                 );
               })}
             </View>
             <Pressable
               disabled={page >= maxPage}
-              onPress={() => onPageChange(Math.min(maxPage, page + 1))}
+              onPress={() => setPage(Math.min(maxPage, page + 1))}
               style={[styles.arrowButton, page >= maxPage && styles.disabledArrow]}
-              accessibilityLabel="Next report days"
+              accessibilityRole="button" accessibilityLabel="Next report days"
             >
               <ChevronRight size={20} color={page >= maxPage ? palette.caption : palette.primary} />
             </Pressable>
@@ -666,18 +693,18 @@ function DetailsSkeleton() {
   );
 }
 
-function CropHealthScoreChart({ reports, isLoading }: { reports: IrrigationReport[]; isLoading: boolean }) {
+function CropHealthScoreChart({ reports, plantingDate, isLoading }: { reports: IrrigationReport[]; plantingDate?: string | null; isLoading: boolean }) {
   const [activePoint, setActivePoint] = useState<HealthPoint | null>(null);
   const points = useMemo(
     () =>
       reports
         .filter((report) => typeof report.satellite?.health_score === "number" && Number.isFinite(report.satellite.health_score))
         .map((report) => ({
-          day: report.crop_day,
+          day: cropDayOnDate(plantingDate, report.report_date),
           date: report.report_date,
           score: Math.max(0, Math.min(100, Number(report.satellite?.health_score))),
         })),
-    [reports],
+    [plantingDate, reports],
   );
 
   if (isLoading) {
@@ -692,7 +719,7 @@ function CropHealthScoreChart({ reports, isLoading }: { reports: IrrigationRepor
   if (points.length === 0) {
     return (
       <Card style={styles.chartCard}>
-        <SectionHeader title="Crop Health Score" caption="Health trend across available report days." />
+        <SectionHeader title="Crop Health Score" caption="Health scores by report date." />
         <View style={styles.chartEmptyState}>
           <Illustration name="empty-farm" height={110} />
           <Text style={styles.noDaysTitle}>No crop health data available</Text>
@@ -717,7 +744,7 @@ function CropHealthScoreChart({ reports, isLoading }: { reports: IrrigationRepor
 
   return (
     <Card style={styles.chartCard}>
-      <SectionHeader title="Crop Health Score" caption="Health trend across available report days." />
+      <SectionHeader title="Crop Health Score" caption="Health scores by report date." />
       <View style={styles.legendRow}>
         <View style={styles.legendLine} />
         <Text style={styles.legendText}>Crop Health Score</Text>
@@ -760,14 +787,14 @@ function CropHealthScoreChart({ reports, isLoading }: { reports: IrrigationRepor
           })}
           {labelIndexes.map((index) => (
             <SvgText key={index} x={xFor(index)} y={height - 14} fontSize="10" fill={palette.caption} textAnchor="middle">
-              Day {points[index].day ?? index + 1}
+              {points[index].day === null || points[index].day === undefined ? formatReportDate(points[index].date) : `Day ${points[index].day}`}
             </SvgText>
           ))}
         </Svg>
         <Text style={styles.chartYAxisLabel}>Health Score</Text>
         {activePoint ? (
           <View style={styles.chartTooltip}>
-            <Text style={styles.tooltipTitle}>Day {activePoint.day ?? placeholder}</Text>
+            <Text style={styles.tooltipTitle}>{activePoint.day === null || activePoint.day === undefined ? "Crop day unavailable" : `Day ${activePoint.day}`}</Text>
             <Text style={styles.tooltipText}>{formatNumber(activePoint.score, 0)} health score</Text>
             <Text style={styles.tooltipText}>{formatReportDate(activePoint.date)}</Text>
           </View>
@@ -792,105 +819,23 @@ function InfoRow({ label, value, icon }: { label: string; value: string; icon?: 
 const formatNumber = (value?: number | null, digits = 1) =>
   typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits).replace(/\.0$/, "") : placeholder;
 
-const formatLocation = (farmLocation?: { latitude: number; longitude: number }, reportLocation?: Record<string, unknown>) => {
-  if (farmLocation && typeof farmLocation.latitude === "number" && typeof farmLocation.longitude === "number") {
-    return `${farmLocation.latitude.toFixed(4)}, ${farmLocation.longitude.toFixed(4)}`;
-  }
-  if (reportLocation && typeof reportLocation.latitude === "number" && typeof reportLocation.longitude === "number") {
-    return `${reportLocation.latitude.toFixed(4)}, ${reportLocation.longitude.toFixed(4)}`;
-  }
-  return placeholder;
+function formatLocation(location?: { latitude: number; longitude: number }) {
+  if (!location || !Number.isFinite(location.latitude) || !Number.isFinite(location.longitude)) return placeholder;
+  return `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}`;
+}
+
+const formatReportDate = (value?: string | null) => formatCalendarDate(value, { day: "2-digit", month: "short" });
+
+const formatDayButtonLabel = (report: IrrigationReport, plantingDate?: string | null) => {
+  const day = cropDayOnDate(plantingDate, report.report_date);
+  return day === null ? formatReportDate(report.report_date) : `Day ${day}`;
 };
 
-const formatReportDate = (value?: string | null) => {
-  if (!value) return placeholder;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString(undefined, { day: "2-digit", month: "short" });
-};
-
-const formatDayButtonLabel = (report: IrrigationReport) => {
-  if (typeof report.crop_day === "number") return `Day ${report.crop_day}`;
-  if (report.report_date) return formatReportDate(report.report_date);
-  return `Day ${placeholder}`;
-};
-
-const getVarietyOptions = (cropName?: string) => {
-  const normalized = (cropName || "").trim().toLowerCase();
-  if (normalized.includes("tomato")) return ["Deshi", "Hybrid"];
-  if (normalized.includes("potato")) return ["Red Nanital", "Other"];
-  if (normalized.includes("pepper")) return ["Pepper", "Black Pepper"];
-  return ["Other"];
-};
-
-const normalizeIrrigationMethod = (irrigationType?: string) => {
-  const value = (irrigationType || "").trim().toLowerCase();
-  if (value.includes("drip")) return "Drip";
-  if (value.includes("sprinkler")) return "Sprinkler";
-  return "Flood";
-};
-
-const getReportIdentity = (report: IrrigationReport, fallbackIndex = 0) => {
-  if (report.report_date) return `date:${report.report_date}`;
-  if (typeof report.crop_day === "number") return `day:${report.crop_day}`;
-  return `index:${fallbackIndex}`;
-};
-
-const getReportKey = (report: IrrigationReport, index: number) => getReportIdentity(report, index);
-
-const mergeCurrentReport = (reports: IrrigationReport[], currentReport?: IrrigationReport, farmId?: string) => {
-  const mergedByKey = new Map<string, IrrigationReport>();
-  const sourceReports = currentReport ? [...reports, currentReport] : reports;
-
-  sourceReports.forEach((report, index) => {
-    const normalizedReport: IrrigationReport = {
-      ...report,
-      farm_id: report.farm_id || farmId || "",
-    };
-    mergedByKey.set(getReportIdentity(normalizedReport, index), normalizedReport);
-  });
-
-  return [...mergedByKey.values()].sort((a, b) => {
-    const dayA = typeof a.crop_day === "number" ? a.crop_day : Number.MAX_SAFE_INTEGER;
-    const dayB = typeof b.crop_day === "number" ? b.crop_day : Number.MAX_SAFE_INTEGER;
-    if (dayA !== dayB) return dayA - dayB;
-    return String(a.report_date || "").localeCompare(String(b.report_date || ""));
-  });
-};
-
-const getTodayDateString = () => {
-  const date = new Date();
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-};
-
-const getHarvestStatus = (cropName?: string, plantingDate?: string) => {
-  if (!cropName || !plantingDate) return null;
-  const harvestWindow = HARVEST_WINDOWS.find((window) => {
-    const normalizedCrop = cropName.trim().toLowerCase();
-    return window.names.some((name) => normalizedCrop.includes(name));
-  });
-  const plantedAt = parseLocalDate(plantingDate);
-  if (!harvestWindow || !plantedAt) return null;
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const daysSincePlanting = Math.floor((today.getTime() - plantedAt.getTime()) / 86_400_000);
-  if (daysSincePlanting < harvestWindow.startDay) return null;
-
-  return { ...harvestWindow, daysSincePlanting };
-};
-
-const parseLocalDate = (value: string) => {
-  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return null;
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  if (Number.isNaN(date.getTime())) return null;
-  date.setHours(0, 0, 0, 0);
-  return date;
-};
+function mergeCurrentReport(reports: IrrigationReport[] = [], current?: IrrigationReport) {
+  const all = current ? [...reports, current] : reports;
+  const byDate = new Map(all.filter((report) => report.report_date).map((report) => [`${report.farm_id}:${report.report_date}`, report]));
+  return [...byDate.values()].sort((a, b) => a.report_date.localeCompare(b.report_date));
+}
 
 const getLabelIndexes = (count: number) => {
   if (count <= 5) return Array.from({ length: count }, (_, index) => index);
@@ -905,8 +850,8 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   backButton: {
-    width: 42,
-    height: 42,
+    width: 44,
+    height: 44,
     borderRadius: 14,
     backgroundColor: "rgba(255, 255, 255, 0.66)",
     borderWidth: 1,
@@ -915,8 +860,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   notificationButton: {
-    width: 42,
-    height: 42,
+    width: 44,
+    height: 44,
     borderRadius: 14,
     backgroundColor: "rgba(255, 255, 255, 0.66)",
     borderWidth: 1,
@@ -994,6 +939,7 @@ const styles = StyleSheet.create({
     gap: 13,
   },
   carbonDialog: {
+    maxHeight: "96%",
     width: "100%",
     maxWidth: 430,
     borderRadius: 22,
@@ -1005,6 +951,9 @@ const styles = StyleSheet.create({
     paddingBottom: 18,
     gap: 16,
   },
+  carbonForm: { gap: 14, paddingBottom: 4 },
+  practiceChoices: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  practiceChoice: { paddingHorizontal: 9, minHeight: 44, justifyContent: "center", borderRadius: 10, borderWidth: 1, borderColor: palette.border },
   carbonDialogHeader: {
     alignItems: "center",
     gap: 7,
@@ -1018,18 +967,6 @@ const styles = StyleSheet.create({
     backgroundColor: palette.lightGreen,
     borderWidth: 1,
     borderColor: "#D8ECD6",
-  },
-  carbonLoading: {
-    minHeight: 150,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 32,
-  },
-  carbonLoadingText: {
-    color: palette.muted,
-    fontWeight: "800",
-    textAlign: "center",
-    lineHeight: 21,
   },
   carbonResult: {
     gap: 12,
@@ -1126,8 +1063,8 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: 14,
     left: 14,
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 14,
     backgroundColor: palette.lightGreen,
     borderWidth: 1,
@@ -1155,64 +1092,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "800",
   },
-  dialogInput: {
-    minHeight: 50,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: palette.border,
-    backgroundColor: "#FBFEFA",
-    color: palette.text,
-    fontSize: 15,
-    fontWeight: "700",
-    paddingHorizontal: 14,
-  },
   dialogError: {
     color: palette.danger,
     fontSize: 12,
     fontWeight: "700",
     textAlign: "center",
-  },
-  varietySelect: {
-    minHeight: 50,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: palette.border,
-    backgroundColor: "#FBFEFA",
-    paddingHorizontal: 14,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 10,
-  },
-  varietySelectText: {
-    color: palette.text,
-    fontSize: 15,
-    fontWeight: "800",
-  },
-  varietyMenu: {
-    borderRadius: 16,
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: palette.border,
-    padding: 6,
-    gap: 4,
-  },
-  varietyOption: {
-    minHeight: 40,
-    borderRadius: 12,
-    justifyContent: "center",
-    paddingHorizontal: 12,
-  },
-  activeVarietyOption: {
-    backgroundColor: palette.primary,
-  },
-  varietyOptionText: {
-    color: palette.text,
-    fontSize: 14,
-    fontWeight: "800",
-  },
-  activeVarietyOptionText: {
-    color: "#FFFFFF",
   },
   predictionBox: {
     borderRadius: 16,
@@ -1533,7 +1417,7 @@ const styles = StyleSheet.create({
     fontWeight: "900",
   },
   filterButton: {
-    minHeight: 42,
+    minHeight: 44,
     maxWidth: "100%",
     borderRadius: 999,
     backgroundColor: "#FFFFFF",
@@ -1559,7 +1443,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   filterOption: {
-    minHeight: 40,
+    minHeight: 44,
     borderRadius: 14,
     paddingHorizontal: 12,
     justifyContent: "center",
@@ -1588,7 +1472,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   arrowButton: {
-    width: 40,
+    width: 44,
     minHeight: 50,
     borderRadius: 16,
     backgroundColor: palette.lightGreen,

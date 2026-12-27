@@ -26,10 +26,17 @@ export type EquipmentFields = {
   start_at: string;
   end_at: string;
 };
-export type EquipmentListing = EquipmentFields & {
+export type EquipmentAction = "request" | "approve" | "decline" | "return" | "cancel" | "revoke";
+export type EquipmentStatus = "available" | "requested" | "lent" | "revoked" | "expired";
+type EquipmentParty = { id: string; name: string };
+export type EquipmentListing = Omit<EquipmentFields, "start_at" | "end_at"> & {
   id: string;
-  active: boolean;
-  status: "available" | "lent" | "revoked";
+  status: EquipmentStatus;
+  overdue: boolean;
+  start_at: string | null;
+  end_at: string | null;
+  requested_by: EquipmentParty | null;
+  lent_to: EquipmentParty | null;
   images: string[];
   created_at: string;
   updated_at: string;
@@ -73,7 +80,7 @@ export type Filters = {
 };
 
 type Page<T> = { items: T[]; has_more: boolean };
-type OrderRequest = {
+export type OrderRequest = {
   listing_id: string;
   quantity: number;
   expected_price: number;
@@ -97,26 +104,23 @@ export const removeListing = async (id: string) => apiClient.delete(`${base}/lis
 export const suggestListingPrice = async (payload: PriceSuggestionRequest) =>
   (await apiClient.post<PriceSuggestion>(`${base}/price-suggestion`, payload)).data;
 
-export const getEquipmentListings = async () =>
-  (await apiClient.get<{ items: EquipmentListing[] }>(`${base}/equipment`)).data;
+export const getEquipmentListings = async (page: number) =>
+  (await apiClient.get<Page<EquipmentListing>>(`${base}/equipment`, { params: { page } })).data;
 
-export const getEquipmentLentToMe = async () =>
-  (await apiClient.get<{ items: EquipmentListing[] }>(`${base}/equipment/lent-to-me`)).data;
+export const getEquipmentLentToMe = async (page: number) =>
+  (await apiClient.get<Page<EquipmentListing>>(`${base}/equipment/lent-to-me`, { params: { page } })).data;
 
 export const createEquipmentListing = async (payload: EquipmentFields & { images: string[] }) =>
   (await apiClient.post<EquipmentListing>(`${base}/equipment`, payload)).data;
 
-export const revokeEquipmentListing = async (id: string) =>
-  (await apiClient.patch<EquipmentListing>(`${base}/equipment/${id}/revoke`)).data;
-
-export const lendEquipmentListing = async (id: string) =>
-  (await apiClient.patch<EquipmentListing>(`${base}/equipment/${id}/lend`)).data;
+export const changeEquipmentStatus = async (id: string, action: EquipmentAction) =>
+  (await apiClient.patch<EquipmentListing>(`${base}/equipment/${id}/${action}`)).data;
 
 export const removeAllEquipmentListings = async () =>
-  (await apiClient.delete<{ deleted: number }>(`${base}/equipment`)).data;
+  (await apiClient.delete<{ deleted: number; skipped: number }>(`${base}/equipment`)).data;
 
-export const browseEquipmentListings = async (filters: { equipment_type: string; location: string }) =>
-  (await apiClient.get<{ items: EquipmentListing[] }>(`${base}/equipment/available`, { params: filters })).data;
+export const browseEquipmentListings = async (filters: { equipment_type: string; location: string }, page: number) =>
+  (await apiClient.get<Page<EquipmentListing>>(`${base}/equipment/available`, { params: { ...filters, page } })).data;
 
 export const browseListings = async (filters: Filters, page: number) => {
   const params = { ...filters, min_price: filters.min_price || undefined, max_price: filters.max_price || undefined, page };
@@ -132,8 +136,8 @@ export const getOrders = async (history: boolean, page: number) =>
 export const getOrderNotifications = async (page = 1) =>
   (await apiClient.get<Page<OrderNotification>>(`${base}/notifications`, { params: { page } })).data;
 
-export const markOrderNotificationsRead = async () =>
-  apiClient.patch(`${base}/notifications/read`);
+export const markOrderNotificationsRead = async (ids: string[]) =>
+  apiClient.patch(`${base}/notifications/read`, { ids });
 
 export const clearOrderNotifications = async () =>
   apiClient.delete(`${base}/notifications`);

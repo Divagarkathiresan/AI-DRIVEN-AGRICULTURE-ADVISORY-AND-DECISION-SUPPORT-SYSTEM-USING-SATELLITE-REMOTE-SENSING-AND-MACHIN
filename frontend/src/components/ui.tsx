@@ -21,6 +21,7 @@ type ButtonProps = {
   onPress?: (event: GestureResponderEvent) => void;
   variant?: "primary" | "secondary" | "ghost";
   loading?: boolean;
+  disabled?: boolean;
   icon?: React.ReactNode;
   style?: StyleProp<ViewStyle>;
 };
@@ -30,6 +31,7 @@ export const AppButton = memo(function AppButton({
   onPress,
   variant = "primary",
   loading,
+  disabled,
   icon,
   style,
 }: ButtonProps) {
@@ -44,12 +46,15 @@ export const AppButton = memo(function AppButton({
 
   return (
     <Pressable
-      disabled={loading}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={{ disabled: Boolean(loading || disabled), busy: Boolean(loading) }}
+      disabled={loading || disabled}
       onPress={handlePress}
       onPressIn={() => Animated.spring(scale, { toValue: 0.97, useNativeDriver: true }).start()}
       onPressOut={() => Animated.spring(scale, { toValue: 1, useNativeDriver: true }).start()}
     >
-      <Animated.View style={[styles.button, styles[`${variant}Button`], style, { transform: [{ scale }] }]}>
+      <Animated.View style={[styles.button, styles[`${variant}Button`], disabled && { opacity: 0.55 }, style, { transform: [{ scale }] }]}>
         {loading ? <ActivityIndicator color={variant === "primary" ? "#FFFFFF" : palette.primary} /> : icon}
         {!loading && <Text style={[styles.buttonText, styles[`${variant}ButtonText`]]}>{title}</Text>}
       </Animated.View>
@@ -71,6 +76,7 @@ export function FieldInput({ label, error, left, right, style, ...props }: Input
       <View style={[styles.inputShell, error && styles.inputError]}>
         {left}
         <TextInput
+          accessibilityLabel={label}
           {...props}
           placeholderTextColor="#8C9685"
           style={[styles.input, style]}

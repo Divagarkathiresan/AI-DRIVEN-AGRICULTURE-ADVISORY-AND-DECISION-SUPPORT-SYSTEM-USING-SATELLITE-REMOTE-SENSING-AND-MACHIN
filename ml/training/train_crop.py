@@ -1,5 +1,6 @@
+from pathlib import Path
+
 import pandas as pd
-import numpy as np
 import joblib
 
 from sklearn.model_selection import train_test_split, GridSearchCV
@@ -19,7 +20,10 @@ from sklearn.metrics import (
 # LOAD DATASET
 # =====================================================
 
-df = pd.read_csv("../datasets/Crop Recommendation dataset.csv")
+ROOT = Path(__file__).resolve().parents[2]
+SAVED = ROOT / "backend" / "saved_models"
+
+df = pd.read_csv(ROOT / "ml" / "datasets" / "Crop Recommendation dataset.csv")
 
 print("=" * 60)
 print("DATASET INFORMATION")
@@ -188,8 +192,8 @@ print(importance)
 # SAVE MODEL
 # =====================================================
 
-joblib.dump(model, "../../backend/saved_models/crop_model.pkl")
-joblib.dump(encoder, "../../backend/saved_models/label_encoder.pkl")
+joblib.dump(model, SAVED / "crop_model.pkl")
+joblib.dump(encoder, SAVED / "label_encoder.pkl")
 
 print("\n")
 print("=" * 60)

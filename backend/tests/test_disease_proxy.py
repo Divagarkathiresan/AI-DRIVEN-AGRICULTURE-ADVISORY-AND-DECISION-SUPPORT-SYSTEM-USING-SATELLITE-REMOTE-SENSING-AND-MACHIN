@@ -38,6 +38,7 @@ def test_disease_proxy_uses_configured_url_and_suppresses_unable_advice(api, acc
         return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {
             "status": "unable_to_assess", "message": "Try a closer photo", "risk_level": "high",
             "disease_info": {"solutions": ["pretend treatment"]}, "risk_assessment": {"advice": "pretend treatment"},
+            "reliability_notice": "Confirm with an expert",
         })
 
     monkeypatch.setattr(routes.requests, "post", post)
@@ -45,6 +46,7 @@ def test_disease_proxy_uses_configured_url_and_suppresses_unable_advice(api, acc
     assert response.status_code == 200, response.text
     assert response.json() == {
         "status": "unable_to_assess", "message": "Try a closer photo", "risk_level": None, "disease_info": {},
+        "reliability_notice": "Confirm with an expert",
     }
 
 

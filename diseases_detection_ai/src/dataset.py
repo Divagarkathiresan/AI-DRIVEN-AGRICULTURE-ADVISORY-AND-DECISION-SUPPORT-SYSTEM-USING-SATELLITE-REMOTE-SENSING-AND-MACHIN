@@ -2,13 +2,15 @@
 Dataset loading and preprocessing for crop disease detection
 """
 
-import os
 import torch
 from torch.utils.data import Dataset, DataLoader
 from torchvision import transforms
 from PIL import Image
-import numpy as np
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PROCESSED_DATA = ROOT / "data" / "processed"
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif"}
 
 def get_transforms(split='train', input_size=224):
     """
@@ -42,23 +44,6 @@ def get_transforms(split='train', input_size=224):
                                std=[0.229, 0.224, 0.225])
         ])
 
-def get_inference_transforms(input_size=224):
-    """
-    Get transforms for inference (prediction)
-    
-    Args:
-        input_size: Input image size (default: 224)
-    
-    Returns:
-        transforms.Compose: Composed transforms for inference
-    """
-    return transforms.Compose([
-        transforms.Resize((input_size, input_size)),
-        transforms.ToTensor(),
-        transforms.Normalize(mean=[0.485, 0.456, 0.406], 
-                           std=[0.229, 0.224, 0.225])
-    ])
-
 class CropDiseaseDataset(Dataset):
     """Custom dataset for crop disease images"""
     
@@ -88,14 +73,12 @@ class CropDiseaseDataset(Dataset):
             self.class_to_idx = class_to_idx
         
         # Collect all image samples
-        image_extensions = {'.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif'}
-        
         for class_name in self.classes:
             class_dir = self.data_dir / class_name
             class_idx = self.class_to_idx[class_name]
             
-            for img_path in class_dir.iterdir():
-                if img_path.suffix.lower() in image_extensions:
+            for img_path in sorted(class_dir.iterdir()):
+                if img_path.is_file() and img_path.suffix.lower() in IMAGE_EXTENSIONS:
                     self.samples.append((str(img_path), class_idx))
     
     def __len__(self):
@@ -104,14 +87,12 @@ class CropDiseaseDataset(Dataset):
     def __getitem__(self, idx):
         img_path, label = self.samples[idx]
         
-        # Load image
         try:
-            image = Image.open(img_path).convert('RGB')
-        except Exception as e:
-            # Create a dummy image if file doesn't exist or is corrupted
-            print(f"Warning: Could not load {img_path}, creating dummy image")
-            image = Image.new('RGB', (224, 224), color=(128, 128, 128))
-        
+            with Image.open(img_path) as source:
+                image = source.convert("RGB")
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            raise ValueError(f"Could not read image: {img_path}") from error
+
         # Apply transforms
         if self.transform:
             image = self.transform(image)
@@ -156,34 +137,41 @@ def get_data_transforms():
     
     return train_transforms, val_transforms
 
-def create_data_loaders(data_dir, batch_size=32, num_workers=4):
+def create_data_loaders(data_dir=PROCESSED_DATA, batch_size=32, num_workers=4):
     """Create data loaders for training, validation, and testing"""
     
+    if batch_size < 2:
+        raise ValueError("Training batch size must be at least 2")
+    data_dir = Path(data_dir)
     train_transforms, val_transforms = get_data_transforms()
     
     # Create datasets
     train_dataset = CropDiseaseDataset(
-        data_dir=os.path.join(data_dir, 'train'),
+        data_dir=data_dir / 'train',
         transform=train_transforms
     )
     
     val_dataset = CropDiseaseDataset(
-        data_dir=os.path.join(data_dir, 'val'),
+        data_dir=data_dir / 'val',
         transform=val_transforms,
         class_to_idx=train_dataset.get_class_to_idx()
     )
     
     test_dataset = CropDiseaseDataset(
-        data_dir=os.path.join(data_dir, 'test'),
+        data_dir=data_dir / 'test',
         transform=val_transforms,
         class_to_idx=train_dataset.get_class_to_idx()
     )
     
+    if len(train_dataset) < 2 or not len(val_dataset) or not len(test_dataset):
+        raise ValueError("Training, validation and test splits need images")
+
     # Create data loaders
     train_loader = DataLoader(
         train_dataset,
         batch_size=batch_size,
         shuffle=True,
+        drop_last=len(train_dataset) % batch_size == 1,
         num_workers=num_workers,
         pin_memory=True
     )
@@ -206,49 +194,12 @@ def create_data_loaders(data_dir, batch_size=32, num_workers=4):
     
     return train_loader, val_loader, test_loader, train_dataset.get_class_names()
 
-def get_class_weights(data_dir):
-    """Calculate class weights for handling imbalanced datasets"""
-    
-    train_dataset = CropDiseaseDataset(data_dir=os.path.join(data_dir, 'train'))
-    
-    # Count samples per class
-    class_counts = {}
-    for _, label in train_dataset.samples:
-        class_name = train_dataset.classes[label]
-        class_counts[class_name] = class_counts.get(class_name, 0) + 1
-    
-    # Calculate weights (inverse frequency)
-    total_samples = len(train_dataset.samples)
-    num_classes = len(train_dataset.classes)
-    
-    class_weights = []
-    for class_name in train_dataset.classes:
-        count = class_counts.get(class_name, 1)
-        weight = total_samples / (num_classes * count)
-        class_weights.append(weight)
-    
-    return torch.FloatTensor(class_weights)
-
-if __name__ == "__main__":
-    # Test the dataset loading
-    data_dir = "data"
-    
-    try:
-        train_loader, val_loader, test_loader, class_names = create_data_loaders(data_dir, batch_size=4)
-        
-        print(f"Dataset loaded successfully!")
-        print(f"Number of classes: {len(class_names)}")
-        print(f"Classes: {class_names}")
-        print(f"Train batches: {len(train_loader)}")
-        print(f"Val batches: {len(val_loader)}")
-        print(f"Test batches: {len(test_loader)}")
-        
-        # Test loading a batch
-        for images, labels in train_loader:
-            print(f"Batch shape: {images.shape}")
-            print(f"Label shape: {labels.shape}")
-            break
-            
-    except Exception as e:
-        print(f"Error loading dataset: {e}")
-        print("Make sure the dataset is properly organized in data/train, data/val, data/test")
+def get_class_weights(train_dataset):
+    """Return inverse-frequency class weights in dataset label order."""
+    counts = torch.bincount(
+        torch.tensor([label for _, label in train_dataset.samples]),
+        minlength=len(train_dataset.classes),
+    )
+    if (counts == 0).any():
+        raise ValueError("Every training class needs at least one readable image file")
+    return len(train_dataset) / (len(train_dataset.classes) * counts.float())

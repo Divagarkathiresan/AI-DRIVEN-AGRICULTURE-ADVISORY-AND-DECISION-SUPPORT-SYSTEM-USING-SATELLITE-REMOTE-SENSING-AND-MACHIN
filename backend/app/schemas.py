@@ -16,5 +16,5 @@ class MarketPriceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     crop: str
-    variety: str
+    variety: str | None = None
     market: str | None = None

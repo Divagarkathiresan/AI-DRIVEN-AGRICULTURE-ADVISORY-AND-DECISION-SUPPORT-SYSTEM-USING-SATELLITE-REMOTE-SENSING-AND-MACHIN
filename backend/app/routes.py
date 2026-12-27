@@ -24,7 +24,8 @@ from .database.models import (
 from .farm_schema import Farm
 from .irrigation_images import report_with_image_links
 from .irrigation_report_schema import IrrigationReport
-from .model_loader import model, encoder, predict_price
+from .market_features import build_features, daily_prices
+from .model_loader import model, encoder, market_forecast, predict_price
 from .schemas import CropInput, MarketPriceRequest
 
 
@@ -389,6 +390,7 @@ def predict_disease(
             "status": "unable_to_assess",
             "message": payload.get("message") or "Unable to assess this image",
             "risk_level": None, "disease_info": {},
+            "reliability_notice": payload.get("reliability_notice"),
         }
     if payload.get("status") != "ok":
         raise HTTPException(status_code=503, detail="Disease detection model is unavailable")
@@ -403,65 +405,30 @@ def predict_disease(
 @router.post("/market/predict")
 def predict_market_price(
     data: MarketPriceRequest,
-    current_user: CurrentUser = Depends(require_farmer)
+    current_user: CurrentUser = Depends(require_farmer),
 ):
-    if data.crop not in {"Tomato", "Potato", "Pepper"}:
+    errors = market_forecast["typical_error_percent"]
+    if data.crop not in errors:
         raise HTTPException(status_code=422, detail="Crop must be Tomato, Potato or Pepper")
 
-    history = get_market_price_history(crop=data.crop, variety=data.variety, market=data.market)
-    if not history:
-        raise HTTPException(status_code=422, detail="No price history for this crop, variety, and market")
+    prices = daily_prices(get_market_price_history(data.crop))
+    if prices.empty:
+        raise HTTPException(status_code=422, detail="No price history for this crop")
 
-    if len(history) < 30:
-        raise HTTPException(status_code=422, detail="Not enough historical market data")
-
-    prices = [float(item["modal_price"]) for item in history]
-
-    price_lag_1 = prices[-1]
-    price_lag_7 = prices[-7]
-    price_lag_14 = prices[-14]
-    price_lag_30 = prices[-30]
-
-    price_rolling_7 = sum(prices[-7:]) / 7
-    price_rolling_14 = sum(prices[-14:]) / 14
-    price_rolling_30 = sum(prices[-30:]) / 30
-
-    min_price = float(history[-1]["min_price"])
-    max_price = float(history[-1]["max_price"])
-    latest_record = history[-1]
-
-    latest_date = latest_record["date"]
-    data_as_of = latest_date.date() if isinstance(latest_date, datetime) else date.fromisoformat(latest_date)
+    data_as_of = prices.index[-1].date()
     prediction_date = data_as_of + timedelta(days=1)
-
-    try:
-        predicted_price = predict_price(
-            crop=data.crop,
-            market=latest_record["market"],
-            variety=data.variety,
-            grade=latest_record["grade"],
-            min_price=min_price,
-            max_price=max_price,
-            price_lag_1=price_lag_1,
-            price_lag_7=price_lag_7,
-            price_lag_14=price_lag_14,
-            price_lag_30=price_lag_30,
-            price_rolling_7=price_rolling_7,
-            price_rolling_14=price_rolling_14,
-            price_rolling_30=price_rolling_30,
-            prediction_date=prediction_date
-        )
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail="The price model does not cover this crop, variety, and market") from error
-
+    features = build_features(prices, prediction_date).loc[prediction_date.isoformat():]
+    if features.empty:
+        raise HTTPException(status_code=422, detail="Too little recent price history for this crop")
 
     return {
         "crop": data.crop,
-        "market": latest_record["market"],
-        "variety": data.variety,
-        "current_price": price_lag_1,
-        "predicted_price": predicted_price,
+        "scope": "Coimbatore district, all varieties",
+        "unit": "INR/quintal",
+        "current_price": float(prices.iloc[-1]),
+        "predicted_price": round(predict_price(data.crop, features), 2),
         "prediction_date": prediction_date.isoformat(),
         "data_as_of": data_as_of.isoformat(),
         "is_stale": (datetime.now(timezone.utc).date() - data_as_of).days > 7,
+        "typical_error_percent": errors[data.crop],
     }

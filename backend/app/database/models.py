@@ -85,14 +85,10 @@ def get_irrigation_report_by_date(farm_id: str, date: str):
     return report
 
 
-def get_market_price_history(crop: str, variety: str, market: str | None):
-    query = {"crop": crop, "variety": variety}
-    if market is not None:
-        query["market"] = market
-    return list(connection.market_prices_collection.find(query, {
-        "_id": 0, "date": 1, "market": 1, "variety": 1, "grade": 1,
-        "modal_price": 1, "min_price": 1, "max_price": 1,
-    }).sort([("date", 1), ("market", 1), ("grade", 1)]))
+def get_market_price_history(crop: str):
+    return list(connection.market_prices_collection.find(
+        {"crop": crop}, {"_id": 0, "date": 1, "modal_price": 1},
+    ))
 
 
 def save_carbon_report(report: dict):

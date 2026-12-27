@@ -2,27 +2,25 @@
 Retrain the crop disease detection model with the new dataset
 """
 
+import argparse
+
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.optim.lr_scheduler import ReduceLROnPlateau, StepLR
+from torch.optim.lr_scheduler import ReduceLROnPlateau
 import time
 import copy
-import json
 from pathlib import Path
 import matplotlib.pyplot as plt
-from sklearn.metrics import classification_report, confusion_matrix
 import numpy as np
-import seaborn as sns
 from datetime import datetime
 import sys
-import os
 
-# Add src to path
-sys.path.append('src')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dataset import create_data_loaders, get_class_weights
-from model import create_model, ModelCheckpoint, get_model_summary
+from src.dataset import PROCESSED_DATA, ROOT, create_data_loaders, get_class_weights
+from src.evaluate import ModelEvaluator
+from src.model import create_model, get_model_summary
 
 class ModelTrainer:
     """Enhanced training class for crop disease detection model"""
@@ -32,9 +30,9 @@ class ModelTrainer:
         self.train_loader = train_loader
         self.val_loader = val_loader
         self.class_names = class_names
-        self.device = device
+        self.device = torch.device(device)
         self.model_save_path = Path(model_save_path)
-        self.model_save_path.mkdir(exist_ok=True)
+        self.model_save_path.mkdir(parents=True, exist_ok=True)
         
         # Training history
         self.history = {
@@ -46,7 +44,7 @@ class ModelTrainer:
         }
         
         # Best model tracking
-        self.best_val_acc = 0.0
+        self.best_val_acc = float("-inf")
         self.best_model_weights = None
         
     def train_epoch(self, criterion, optimizer):
@@ -126,14 +124,9 @@ class ModelTrainer:
         
         # Setup criterion with class weights if specified
         if use_class_weights:
-            try:
-                class_weights = get_class_weights('data/processed')
-                class_weights = class_weights.to(self.device)
-                criterion = nn.CrossEntropyLoss(weight=class_weights)
-                print("Using weighted CrossEntropyLoss")
-            except Exception as e:
-                print(f"Could not compute class weights: {e}")
-                criterion = nn.CrossEntropyLoss()
+            class_weights = get_class_weights(self.train_loader.dataset).to(self.device)
+            criterion = nn.CrossEntropyLoss(weight=class_weights)
+            print("Using weighted CrossEntropyLoss")
         else:
             criterion = nn.CrossEntropyLoss()
         
@@ -270,190 +263,42 @@ class ModelTrainer:
         # Save plot
         plot_path = save_path / 'retrained_model_curves.png'
         plt.savefig(plot_path, dpi=300, bbox_inches='tight')
-        plt.show()
+        plt.close()
         
         print(f"Training curves saved to: {plot_path}")
         
         return plot_path
 
-def evaluate_model(model, test_loader, class_names, device):
-    """Evaluate model on test set"""
-    model.eval()
-    all_preds = []
-    all_labels = []
-    
-    with torch.no_grad():
-        for inputs, labels in test_loader:
-            inputs = inputs.to(device, non_blocking=True)
-            labels = labels.to(device, non_blocking=True)
-            
-            outputs = model(inputs)
-            _, preds = torch.max(outputs, 1)
-            
-            all_preds.extend(preds.cpu().numpy())
-            all_labels.extend(labels.cpu().numpy())
-    
-    # Calculate accuracy
-    accuracy = np.mean(np.array(all_preds) == np.array(all_labels))
-    
-    # Generate classification report
-    report = classification_report(all_labels, all_preds, target_names=class_names, output_dict=True)
-    
-    # Generate confusion matrix
-    cm = confusion_matrix(all_labels, all_preds)
-    
-    return accuracy, report, cm, all_preds, all_labels
-
-def plot_confusion_matrix(cm, class_names, save_path='outputs'):
-    """Plot and save confusion matrix"""
-    save_path = Path(save_path)
-    save_path.mkdir(exist_ok=True)
-    
-    plt.figure(figsize=(12, 10))
-    sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', 
-                xticklabels=class_names, yticklabels=class_names)
-    plt.title('Confusion Matrix - Retrained Model')
-    plt.xlabel('Predicted')
-    plt.ylabel('Actual')
-    plt.xticks(rotation=45, ha='right')
-    plt.yticks(rotation=0)
-    plt.tight_layout()
-    
-    # Save plot
-    plot_path = save_path / 'confusion_matrix_retrained.png'
-    plt.savefig(plot_path, dpi=300, bbox_inches='tight')
-    plt.show()
-    
-    print(f"Confusion matrix saved to: {plot_path}")
-    return plot_path
-
 def main():
-    """Main training function"""
-    print("=" * 80)
-    print("CROP DISEASE DETECTION - MODEL RETRAINING")
-    print("=" * 80)
-    
-    # Set device
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    print(f"Using device: {device}")
-    
-    if torch.cuda.is_available():
-        print(f"GPU: {torch.cuda.get_device_name(0)}")
-        print(f"CUDA Version: {torch.version.cuda}")
-        print(f"GPU Memory: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GB")
-        # Clear GPU cache
-        torch.cuda.empty_cache()
-    
-    # Load dataset info
-    dataset_info_path = 'data/processed/dataset_info.json'
-    with open(dataset_info_path, 'r') as f:
-        dataset_info = json.load(f)
-    
-    num_classes = dataset_info['num_classes']
-    class_names = dataset_info['class_names']
-    
-    print(f"Number of classes: {num_classes}")
-    print(f"Classes: {class_names}")
-    
-    # Create data loaders with GPU-optimized settings
-    print("\nCreating data loaders...")
-    batch_size = 16 if torch.cuda.is_available() else 8  # Smaller batch for RTX 3050
-    num_workers = 4 if torch.cuda.is_available() else 2
-    
-    train_loader, val_loader, test_loader, loaded_class_names = create_data_loaders(
-        data_dir='data/processed',
-        batch_size=batch_size,
-        num_workers=num_workers
+    parser = argparse.ArgumentParser(description="Retrain the disease classifier and evaluate its best checkpoint")
+    parser.add_argument("--data-dir", type=Path, default=PROCESSED_DATA)
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--lr", type=float, default=0.001)
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "outputs" / "retraining")
+    args = parser.parse_args()
+    if args.epochs < 1:
+        parser.error("--epochs must be positive")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    batch_size = args.batch_size if args.batch_size is not None else (16 if device.type == "cuda" else 8)
+    train, val, test, class_names = create_data_loaders(
+        data_dir=args.data_dir, batch_size=batch_size, num_workers=4 if device.type == "cuda" else 0,
     )
-    
-    # Use the class names from dataset_info.json to maintain consistency
-    # but verify they match the loaded ones
-    if loaded_class_names != class_names:
-        print("Warning: Class names from dataset don't match expected order")
-        print(f"Expected: {class_names}")
-        print(f"Loaded: {loaded_class_names}")
-        # Use the loaded class names to ensure consistency
-        class_names = loaded_class_names
-    
-    print(f"Train batches: {len(train_loader)}")
-    print(f"Val batches: {len(val_loader)}")
-    print(f"Test batches: {len(test_loader)}")
-    
-    # Create model
-    print("\nCreating model...")
-    model = create_model(num_classes=num_classes, pretrained=True, device=device)
+    model = create_model(num_classes=len(class_names), pretrained=True, device=device)
     get_model_summary(model)
-    
-    # Create trainer
-    trainer = ModelTrainer(
-        model=model,
-        train_loader=train_loader,
-        val_loader=val_loader,
-        class_names=class_names,
-        device=device
-    )
-    
-    # Train model
-    print("\nStarting training...")
-    history = trainer.train(
-        num_epochs=50,
-        learning_rate=0.001,
-        weight_decay=1e-4,
-        use_class_weights=True
-    )
-    
-    # Save model
-    print("\nSaving model...")
-    model_path = trainer.save_model('crop_disease_retrained_final.pth')
-    
-    # Plot training curves
-    print("\nGenerating training curves...")
-    trainer.plot_training_curves()
-    
-    # Evaluate on test set
-    print("\nEvaluating on test set...")
-    test_accuracy, test_report, test_cm, test_preds, test_labels = evaluate_model(
-        model, test_loader, class_names, device
-    )
-    
-    print(f"\nTest Accuracy: {test_accuracy:.4f}")
-    
-    # Plot confusion matrix
-    plot_confusion_matrix(test_cm, class_names)
-    
-    # Save detailed results
-    results = {
-        'model_path': str(model_path),
-        'test_accuracy': test_accuracy,
-        'classification_report': test_report,
-        'training_history': history,
-        'dataset_info': dataset_info,
-        'best_val_accuracy': trainer.best_val_acc,
-        'total_parameters': sum(p.numel() for p in model.parameters()),
-        'trainable_parameters': sum(p.numel() for p in model.parameters() if p.requires_grad),
-        'timestamp': datetime.now().isoformat()
-    }
-    
-    # Save results
-    results_path = Path('outputs') / 'retrained_model_results.json'
-    results_path.parent.mkdir(exist_ok=True)
-    with open(results_path, 'w') as f:
-        json.dump(results, f, indent=2)
-    
-    print(f"\nDetailed results saved to: {results_path}")
-    
-    # Print summary
-    print("\n" + "=" * 80)
-    print("TRAINING SUMMARY")
-    print("=" * 80)
-    print(f"Dataset: {dataset_info['total_images']['total']} images, {num_classes} classes")
-    print(f"Training images: {dataset_info['total_images']['train']}")
-    print(f"Validation images: {dataset_info['total_images']['val']}")
-    print(f"Test images: {dataset_info['total_images']['test']}")
-    print(f"Best validation accuracy: {trainer.best_val_acc:.4f}")
-    print(f"Final test accuracy: {test_accuracy:.4f}")
-    print(f"Model saved to: {model_path}")
-    print("=" * 80)
+    trainer = ModelTrainer(model, train, val, class_names, device, model_save_path=args.output_dir)
+    trainer.train(num_epochs=args.epochs, learning_rate=args.lr)
+    trainer.save_model("crop_disease_retrained_final.pth")
+    trainer.plot_training_curves(args.output_dir)
+
+    evaluator = ModelEvaluator(model, test, class_names, device)
+    y_pred, y_true, y_probs = evaluator.evaluate()
+    metrics = evaluator.calculate_metrics(y_true, y_pred, y_probs)
+    evaluator.print_summary(metrics)
+    evaluator.plot_confusion_matrix(np.asarray(metrics["confusion_matrix"]), args.output_dir / "confusion_matrix.png")
+    evaluator.save_results(metrics, args.output_dir / "results.json")
+
 
 if __name__ == "__main__":
     main()

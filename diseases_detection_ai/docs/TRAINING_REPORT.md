@@ -1,5 +1,11 @@
 # Crop Disease Detection AI - Model Retraining Report
 
+This report records the original v3 training run and project test split. The
+deployed checkpoint is now named `models/crop_disease_v3_model.pth`. A later
+evaluation on 102 PlantDoc field photos of supported crops measured 25.5%
+accuracy. See the [service README](../README.md#measured-reliability) for
+confidence-threshold results and current commands.
+
 ## Executive Summary
 
 Successfully retrained the crop disease detection AI model using a new dataset containing **20,638 images** across **15 disease classes** for Pepper, Potato, and Tomato crops. The model achieved excellent performance with **90.09% test accuracy** and **90.06% validation accuracy** using GPU acceleration.
@@ -139,7 +145,6 @@ Successfully retrained the crop disease detection AI model using a new dataset c
 
 ### Updated Knowledge Base
 - `knowledge_base/disease_info.json` - Updated with new model classes and information
-- `knowledge_base/disease_info_backup.json` - Backup of original file
 
 ## Next Steps
 
@@ -157,7 +162,7 @@ Successfully retrained the crop disease detection AI model using a new dataset c
 
 ## Conclusion
 
-The model retraining was **highly successful**, achieving excellent performance across all disease classes. The retrained model is now ready for deployment and can accurately identify 15 different crop diseases and healthy states across Pepper, Potato, and Tomato crops with **90.09% accuracy**.
+The retrained model reached **90.09% accuracy** across 15 disease and healthy-leaf classes on the original project test split.
 
 The comprehensive evaluation shows the model is particularly strong at identifying:
 - Tomato Yellow Leaf Curl Virus (100% precision)

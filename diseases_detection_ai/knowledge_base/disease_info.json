@@ -7,7 +7,7 @@
     "total_classes": 15,
     "test_accuracy": 0.9009,
     "validation_accuracy": 0.9006,
-    "model_file": "models/crop_disease_retrained_final.pth",
+    "model_file": "models/crop_disease_v3_model.pth",
     "training_samples": 14440,
     "validation_samples": 3089,
     "test_samples": 3109,

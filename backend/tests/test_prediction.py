@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from importlib.metadata import version
 
 import pandas as pd
@@ -40,27 +40,59 @@ def test_crop_prediction_validates_physical_ranges(api, account, field, invalid)
     assert connection.predictions_collection.count_documents({}) == 0
 
 
-def test_market_request_metadata_and_exact_market_filter(api, account, monkeypatch):
+def test_market_uses_district_average_and_ignores_legacy_fields(api, account):
     _, farmer = account()
     start = date(2026, 1, 1)
     rows = [
-        {"crop": "Tomato", "grade": "Local", "market": market, "variety": "Hybrid",
-         "date": (start + timedelta(days=day)).isoformat(), "modal_price": price, "min_price": 100, "max_price": 500}
-        for market, price in (("Coimbatore", 200), ("Mettupalayam", 400))
-        for day in range(30)
+        {"crop": "Tomato", "variety": variety, "market": market,
+         "date": encode_date(start + timedelta(days=day)), "modal_price": price + 10 * day}
+        for variety, market, price, encode_date in (
+            ("Hybrid", "Coimbatore", 200, date.isoformat),
+            ("Local", "Mettupalayam", 400, lambda day: datetime.combine(day, time(12), timezone.utc)),
+        )
+        for day in (0, 1, 2, 4, 5, 6)
     ]
     connection.market_prices_collection.insert_many(rows)
-    monkeypatch.setattr(routes, "predict_price", lambda **kw: 315.55)
-    request = {"crop": "Tomato", "variety": "Hybrid", "market": "Coimbatore"}
-    response = api.post("/market/predict", headers=farmer, json=request)
-    assert response.status_code == 200, response.text
-    assert response.json() == {
-        **request, "current_price": 200, "predicted_price": 315.55,
-        "data_as_of": "2026-01-30", "prediction_date": "2026-01-31", "is_stale": True,
+    expected = {
+        "crop": "Tomato", "scope": "Coimbatore district, all varieties", "unit": "INR/quintal",
+        "current_price": 360, "predicted_price": 328.57,
+        "data_as_of": "2026-01-07", "prediction_date": "2026-01-08", "is_stale": True,
+        "typical_error_percent": 6.68,
     }
-    for invalid in (
-        {"market": "coimbatore"}, {"crop": "unknown"}, {"variety": "unknown"}, {"location": "Coimbatore"},
+    for request in (
+        {"crop": "Tomato"}, {"crop": "Tomato", "variety": "unknown", "market": "unknown"},
     ):
-        result = api.post("/market/predict", headers=farmer, json={**request, **invalid})
+        response = api.post("/market/predict", headers=farmer, json=request)
+        assert response.status_code == 200, response.text
+        assert response.json() == expected
+
+    for invalid in ({"crop": "unknown"}, {"crop": "Tomato", "location": "Coimbatore"}):
+        result = api.post("/market/predict", headers=farmer, json=invalid)
         assert result.status_code == 422, result.text
         assert result.json()["detail"]
+
+
+@pytest.mark.parametrize("days", [(), (0, 1, 2, 3, 4, 5), (0, 1, 2, 3, 7, 8, 9)])
+def test_market_rejects_insufficient_or_gappy_history(api, account, days):
+    _, farmer = account()
+    start = date(2026, 1, 1)
+    if days:
+        connection.market_prices_collection.insert_many([
+            {"crop": "Potato", "date": (start + timedelta(days=day)).isoformat(), "modal_price": 100}
+            for day in days
+        ])
+    result = api.post("/market/predict", headers=farmer, json={"crop": "Potato"})
+    assert result.status_code == 422, result.text
+    assert "price history" in result.json()["detail"]
+
+
+def test_market_staleness_boundary(api, account):
+    _, farmer = account()
+    data_as_of = datetime.now(timezone.utc).date() - timedelta(days=7)
+    connection.market_prices_collection.insert_many([
+        {"crop": "Pepper", "date": (data_as_of - timedelta(days=day)).isoformat(), "modal_price": 100}
+        for day in range(7)
+    ])
+    result = api.post("/market/predict", headers=farmer, json={"crop": "Pepper"})
+    assert result.status_code == 200, result.text
+    assert result.json()["is_stale"] is False

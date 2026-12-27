@@ -1,318 +1,92 @@
-import os
-import joblib
-import numpy as np
+"""Backtest a district-level one-day forecast on a common 12-month holdout."""
+
+import json
+import sys
+from pathlib import Path
+
 import pandas as pd
-
+from sklearn.metrics import mean_absolute_error, mean_absolute_percentage_error
 from xgboost import XGBRegressor
-from sklearn.preprocessing import LabelEncoder
-from sklearn.metrics import (
-    mean_absolute_error,
-    mean_squared_error,
-    r2_score
-)
 
-
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-DATA_PATH = os.path.join(
-    BASE_DIR,
-    "datasets",
-    "coimbatore_market_prices.csv"
-)
-
-MODEL_DIR = os.path.join(
-    BASE_DIR,
-    "models"
-)
-
-MODEL_PATH = os.path.join(
-    MODEL_DIR,
-    "market_price_model.joblib"
-)
-
-ENCODER_PATH = os.path.join(
-    MODEL_DIR,
-    "encoders.joblib"
-)
-
-FEATURE_PATH = os.path.join(
-    MODEL_DIR,
-    "features.joblib"
-)
-
-
-# ============================================================
-# LOAD DATA
-# ============================================================
-
-print("Loading dataset...")
-
-df = pd.read_csv(DATA_PATH)
-
-print(f"Total records: {len(df)}")
-
-
-# ============================================================
-# BASIC CLEANING
-# ============================================================
-
-df["date"] = pd.to_datetime(df["date"])
-
-df = df.sort_values(
-    ["crop", "date"]
-).reset_index(drop=True)
-
-df = df.drop_duplicates(
-    subset=["date", "crop", "market"]
-).reset_index(drop=True)
-
-
-# ============================================================
-# CREATE TIME FEATURES
-# ============================================================
-
-df["year"] = df["date"].dt.year
-
-df["month"] = df["date"].dt.month
-
-df["day"] = df["date"].dt.day
-
-df["day_of_week"] = df["date"].dt.dayofweek
-
-df["day_of_year"] = df["date"].dt.dayofyear
-
-
-# ============================================================
-# PRICE LAG FEATURES
-# ============================================================
-
-df["price_lag_1"] = (
-    df.groupby("crop")["modal_price"]
-    .shift(1)
-)
-
-df["price_lag_7"] = (
-    df.groupby("crop")["modal_price"]
-    .shift(7)
-)
-
-df["price_lag_14"] = (
-    df.groupby("crop")["modal_price"]
-    .shift(14)
-)
-
-df["price_lag_30"] = (
-    df.groupby("crop")["modal_price"]
-    .shift(30)
-)
-
-
-# ============================================================
-# ROLLING PRICE FEATURES
-# ============================================================
-
-df["price_rolling_7"] = (
-    df.groupby("crop")["modal_price"]
-    .transform(
-        lambda x: x.shift(1).rolling(7).mean()
-    )
-)
-
-df["price_rolling_14"] = (
-    df.groupby("crop")["modal_price"]
-    .transform(
-        lambda x: x.shift(1).rolling(14).mean()
-    )
-)
-
-df["price_rolling_30"] = (
-    df.groupby("crop")["modal_price"]
-    .transform(
-        lambda x: x.shift(1).rolling(30).mean()
-    )
-)
-
-
-# ============================================================
-# PRICE TREND
-# ============================================================
-
-df["price_change_7"] = (
-    df["price_lag_1"] -
-    df["price_lag_7"]
-)
-
-df["price_change_14"] = (
-    df["price_lag_1"] -
-    df["price_lag_14"]
-)
-
-
-# ============================================================
-# ENCODE CATEGORICAL FEATURES
-# ============================================================
-
-crop_encoder = LabelEncoder()
-market_encoder = LabelEncoder()
-variety_encoder = LabelEncoder()
-grade_encoder = LabelEncoder()
-
-df["crop_encoded"] = (
-    crop_encoder.fit_transform(df["crop"])
-)
-
-df["market_encoded"] = (
-    market_encoder.fit_transform(df["market"])
-)
-
-df["variety_encoded"] = (
-    variety_encoder.fit_transform(df["variety"])
-)
-
-df["grade_encoded"] = (
-    grade_encoder.fit_transform(df["grade"])
-)
-
-
-# ============================================================
-# REMOVE ROWS WITH MISSING LAG VALUES
-# ============================================================
-
-df = df.dropna().reset_index(drop=True)
-
-print(f"Records after feature engineering: {len(df)}")
-
-
-# ============================================================
-# FEATURES
-# ============================================================
-
-features = [
-    "crop_encoded",
-    "market_encoded",
-    "variety_encoded",
-    "grade_encoded",
-
-    "year",
-    "month",
-    "day",
-    "day_of_week",
-    "day_of_year",
-
-    "price_lag_1",
-    "price_lag_7",
-    "price_lag_14",
-    "price_lag_30",
-
-    "price_rolling_7",
-    "price_rolling_14",
-    "price_rolling_30",
-
-    "price_change_7",
-    "price_change_14",
-
-    "min_price",
-    "max_price"
-]
-
-target = "modal_price"
-
-X = df[features]
-y = df[target]
-
-
-# ============================================================
-# CHRONOLOGICAL TRAIN / TEST SPLIT
-# ============================================================
-
-split_index = int(len(df) * 0.8)
-
-X_train = X.iloc[:split_index]
-X_test = X.iloc[split_index:]
-y_train = y.iloc[:split_index]
-y_test = y.iloc[split_index:]
-
-print("\nTraining records:", len(X_train))
-print("Testing records:", len(X_test))
-
-
-# ============================================================
-# XGBOOST MODEL
-# ============================================================
-
-model = XGBRegressor(
-    n_estimators=500,
-    learning_rate=0.03,
-    max_depth=6,
-    min_child_weight=3,
-    subsample=0.85,
-    colsample_bytree=0.85,
-    objective="reg:squarederror",
-    eval_metric="mae",
-    random_state=42,
-    n_jobs=-1
-)
-
-
-# ============================================================
-# TRAIN
-# ============================================================
-
-print("\nTraining model...")
-
-model.fit(
-    X_train,
-    y_train,
-    eval_set=[(X_test, y_test)],
-    verbose=False
-)
-
-print("Training completed.")
-
-
-# ============================================================
-# PREDICTION & EVALUATION
-# ============================================================
-
-y_pred = model.predict(X_test)
-
-mae = mean_absolute_error(y_test, y_pred)
-rmse = np.sqrt(mean_squared_error(y_test, y_pred))
-r2 = r2_score(y_test, y_pred)
-
-print("\n==============================")
-print("MODEL PERFORMANCE")
-print("==============================")
-print(f"MAE  : ₹{mae:.2f}")
-print(f"RMSE : ₹{rmse:.2f}")
-print(f"R²   : {r2:.4f}")
-
-
-# ============================================================
-# SAVE MODEL + ENCODERS + FEATURES
-# ============================================================
-
-os.makedirs(MODEL_DIR, exist_ok=True)
-
-joblib.dump(model, MODEL_PATH)
-
-encoders = {
-    "crop": crop_encoder,
-    "market": market_encoder,
-    "variety": variety_encoder,
-    "grade": grade_encoder
-}
-
-joblib.dump(encoders, ENCODER_PATH)
-joblib.dump(features, FEATURE_PATH)
-
-print("\n==============================")
-print("FILES SAVED")
-print("==============================")
-print(MODEL_PATH)
-print(ENCODER_PATH)
-print(FEATURE_PATH)
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from app.market_features import build_features, daily_prices
+
+SAVED = ROOT / "backend" / "saved_models"
+
+
+def scores(actual, predicted):
+    return {
+        "mape": 100 * mean_absolute_percentage_error(actual, predicted),
+        "mae": mean_absolute_error(actual, predicted),
+    }
+
+
+def main():
+    data = pd.read_csv(ROOT / "ml" / "datasets" / "coimbatore_market_prices.csv")
+    last_day = pd.to_datetime(data["date"]).max()
+    holdout = last_day + pd.Timedelta(days=1) - pd.DateOffset(years=1)
+    validation = holdout - pd.DateOffset(months=6)
+    comparisons = {}
+    models = {}
+
+    print(f"Holdout: {holdout.date()} through {last_day.date()}")
+    print(f"{'Crop':<8} {'Method':<17} {'MAPE (%)':>10} {'MAE (INR/quintal)':>19}")
+    for crop, records in data.groupby("crop"):
+        prices = daily_prices(records[["date", "modal_price"]].to_dict("records"))
+        features = build_features(prices, last_day)
+        samples = features.join(prices.rename("target")).dropna(subset=["target"])
+        features, target = samples.drop(columns="target"), samples["target"]
+        fit = samples.index < validation
+        tune = (samples.index >= validation) & (samples.index < holdout)
+        train = samples.index < holdout
+        test = ~train
+
+        candidates = [
+            XGBRegressor(max_depth=depth, n_estimators=count, learning_rate=0.05, n_jobs=1, random_state=42)
+            for depth in (2, 4)
+            for count in (100, 300)
+        ]
+        for candidate in candidates:
+            candidate.fit(features.loc[fit], target.loc[fit])
+        model = min(candidates, key=lambda candidate: mean_absolute_percentage_error(
+            target.loc[tune], candidate.predict(features.loc[tune])
+        ))
+        model.fit(features.loc[train], target.loc[train])
+        models[crop] = model
+        comparisons[crop] = {
+            "Last value": scores(target.loc[test], features.loc[test, "lag_1"]),
+            "7-day mean": scores(target.loc[test], features.loc[test, "mean_7"]),
+            "XGBoost": scores(target.loc[test], model.predict(features.loc[test])),
+        }
+        for method, metrics in comparisons[crop].items():
+            print(f"{crop:<8} {method:<17} {metrics['mape']:>10.2f} {metrics['mae']:>19.2f}")
+
+    winner = "XGBoost" if all(
+        all(results["XGBoost"][metric] < results["7-day mean"][metric] for metric in ("mape", "mae"))
+        for results in comparisons.values()
+    ) else "7-day mean"
+
+    artifact = {
+        "method": winner,
+        "holdout_start": holdout.date().isoformat(),
+        "holdout_end": last_day.date().isoformat(),
+        "typical_error_percent": {
+            crop: round(results[winner]["mape"], 2) for crop, results in comparisons.items()
+        },
+    }
+    model_path = SAVED / "market_price_model.joblib"
+    if winner == "XGBoost":
+        import joblib
+        joblib.dump(models, model_path)
+    else:
+        model_path.unlink(missing_ok=True)
+    for name in ("encoders.joblib", "features.joblib"):
+        (SAVED / name).unlink(missing_ok=True)
+    (SAVED / "market_forecast.json").write_text(json.dumps(artifact, indent=2) + "\n")
+    print(f"Selected forecast: {winner}")
+
+
+if __name__ == "__main__":
+    main()

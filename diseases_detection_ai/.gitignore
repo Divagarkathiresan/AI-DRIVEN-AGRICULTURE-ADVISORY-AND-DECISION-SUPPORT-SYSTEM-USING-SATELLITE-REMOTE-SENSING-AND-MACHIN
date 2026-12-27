@@ -78,3 +78,5 @@ outputs/logs/*
 .pytest_cache/
 .coverage
 htmlcov/
+
+outputs/retraining/

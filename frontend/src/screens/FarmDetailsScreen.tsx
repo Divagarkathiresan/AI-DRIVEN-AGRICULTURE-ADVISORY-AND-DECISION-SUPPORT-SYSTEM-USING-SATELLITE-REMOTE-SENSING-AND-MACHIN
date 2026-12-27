@@ -110,7 +110,7 @@ export function FarmDetailsScreen() {
   }
 
   return (
-    <AppScreen>
+    <AppScreen showBack={false}>
       <View style={styles.headerRow}>
         <Pressable style={styles.backButton} accessibilityRole="button" accessibilityLabel="Back" onPress={goBack}>
           <ArrowLeft size={20} color={palette.text} />

@@ -17,7 +17,7 @@ import type { CropPredictionInput } from "@/types/domain";
 
 const numericField = (min: number, max: number) =>
   z.preprocess((value) => typeof value === "string" && value.trim() === "" ? undefined : value,
-    z.coerce.number().min(min).max(max));
+    z.coerce.number({ error: "Enter a number." }).min(min, `Enter at least ${min}.`).max(max, `Enter at most ${max}.`));
 
 const recommendationSchema = z.object({
   N: numericField(0, 500),

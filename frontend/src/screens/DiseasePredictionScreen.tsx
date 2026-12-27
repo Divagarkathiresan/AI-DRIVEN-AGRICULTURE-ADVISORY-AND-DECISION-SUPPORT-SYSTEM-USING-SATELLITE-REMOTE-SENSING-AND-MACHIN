@@ -10,7 +10,6 @@ import { AppScreen } from "@/components/screen";
 import { AppButton, Card, RotatingSquareLoader, SectionHeader } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { predictDisease } from "@/services/api";
-import { backendImageUrl } from "@/services/api/client";
 import { diseaseImageResize, MAX_DISEASE_IMAGE_BYTES } from "@/utils/diseaseImage";
 import { palette, radius } from "@/theme/agriculture";
 
@@ -101,8 +100,7 @@ export function DiseasePredictionScreen() {
   const baseRisk = result?.risk_assessment?.base_risk;
   const recommendations = result?.risk_assessment?.recommendations || [];
   const rawExplanation = result?.explanation?.explanation_image;
-  const explanationImage = rawExplanation && (rawExplanation.startsWith("/") || /^(https:|data:)/i.test(rawExplanation)
-    ? backendImageUrl(rawExplanation) : `data:image/jpeg;base64,${rawExplanation}`);
+  const explanationImage = rawExplanation && `data:image/jpeg;base64,${rawExplanation}`;
 
   return (
     <AppScreen withNav>
@@ -144,7 +142,7 @@ export function DiseasePredictionScreen() {
         <Card style={styles.resultCard}>
           <Text style={styles.diseaseName}>Unable to assess this photo</Text>
           {result.message && <Text style={styles.paragraph}>{result.message}</Text>}
-          <Text style={styles.paragraph}>{result.reliability_notice || fallbackReliabilityNotice}</Text>
+          <Text style={styles.notice}>{result.reliability_notice || fallbackReliabilityNotice}</Text>
         </Card>
       ) : result?.status === "ok" ? (
         <Card style={styles.resultCard}>
@@ -154,11 +152,11 @@ export function DiseasePredictionScreen() {
             </View>
             <View style={styles.resultTitleWrap}>
               <Text style={styles.resultLabel}>Predicted Disease</Text>
-              <Text style={styles.diseaseName}>{result.disease || result.predicted_class || "Unavailable"}</Text>
+              <Text style={styles.diseaseName}>{(result.disease || result.predicted_class || "Unavailable").replace(/_+/g, " ")}</Text>
             </View>
           </View>
 
-          <Text style={styles.paragraph}>{result.reliability_notice || fallbackReliabilityNotice}</Text>
+          <Text style={styles.notice}>{result.reliability_notice || fallbackReliabilityNotice}</Text>
           <View style={styles.metricsGrid}>
             <Metric label="Crop" value={result.crop || "Unavailable"} />
             <Metric label="Confidence" value={typeof confidence === "number" && Number.isFinite(confidence) ? `${Math.round(confidence * 100)}%` : "Unavailable"} />
@@ -365,6 +363,17 @@ const styles = StyleSheet.create({
     color: palette.text,
     fontSize: 17,
     fontWeight: "900",
+  },
+  notice: {
+    color: palette.text,
+    fontSize: 14,
+    fontWeight: "700",
+    lineHeight: 20,
+    padding: 12,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: palette.warning,
+    backgroundColor: "#FFF8E6",
   },
   paragraph: {
     color: palette.muted,

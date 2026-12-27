@@ -37,7 +37,7 @@ export function DailyReportScreen() {
 
   if (!farmId || dateError) {
     return (
-      <AppScreen>
+      <AppScreen showBack={false}>
         <Header title={title} subtitle="Report not found" onBack={goBack} />
         <Card style={styles.centerCard}>
           <Text style={styles.errorTitle}>{!farmId ? "Farm not found" : dateError}</Text>
@@ -49,13 +49,13 @@ export function DailyReportScreen() {
 
   const dateLabel = formatDate(reportDate);
   if (farms.isPending || query.isLoading) {
-    return <AppScreen><Header title={title} subtitle={dateLabel} onBack={goBack} /><DailySkeleton /></AppScreen>;
+    return <AppScreen showBack={false}><Header title={title} subtitle={dateLabel} onBack={goBack} /><DailySkeleton /></AppScreen>;
   }
 
   if (farms.isError || query.isError) {
     const error = farms.error ?? query.error;
     return (
-      <AppScreen>
+      <AppScreen showBack={false}>
         <Header title={title} subtitle={dateLabel} onBack={goBack} />
         <Card style={styles.centerCard}>
           <Text style={styles.errorTitle}>{farms.isError ? "Unable to load farms." : "Unable to load irrigation report."}</Text>
@@ -68,7 +68,7 @@ export function DailyReportScreen() {
 
   if (!farm || !report) {
     return (
-      <AppScreen>
+      <AppScreen showBack={false}>
         <Header title={title} subtitle={dateLabel} onBack={goBack} />
         <Card style={styles.centerCard}>
           <Text style={styles.errorTitle}>{farm ? "No report available for this date." : "Farm not found."}</Text>
@@ -90,7 +90,7 @@ export function DailyReportScreen() {
   const satelliteUrl = backendImageUrl(report.satellite?.satellite_image_url);
 
   return (
-    <AppScreen>
+    <AppScreen showBack={false}>
       <Header title={cropDay === null ? title : `Day ${cropDay}`} subtitle={formatDate(report.report_date)} onBack={goBack} />
 
       <Card style={styles.summaryCard}>
@@ -100,7 +100,7 @@ export function DailyReportScreen() {
         <View style={styles.summaryText}>
           <Text style={styles.cropName}>{cropName || placeholder}</Text>
           <Text style={styles.stageText}>{stageName}</Text>
-          <Text style={styles.muted}>Report Date: {formatDate(report.report_date)}</Text>
+          <Text style={styles.stageText}>Report date: {formatDate(report.report_date)}</Text>
         </View>
       </Card>
 

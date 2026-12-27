@@ -260,7 +260,7 @@ export function OtpScreen() {
         name="otp"
         render={({ field, fieldState }) => (
           <>
-            <Pressable accessibilityRole="button" accessibilityLabel="Enter verification code" onPress={() => otpInputRef.current?.focus()} style={styles.otpBoxes}>
+            <Pressable accessible={false} onPress={() => otpInputRef.current?.focus()} style={styles.otpBoxes}>
               {Array.from({ length: 6 }).map((_, index) => (
                 <View key={index} style={[styles.otpBox, fieldState.error && styles.otpError]}>
                   <Text style={styles.otpDigit}>{field.value?.[index] || ""}</Text>
@@ -276,6 +276,7 @@ export function OtpScreen() {
                 autoComplete="one-time-code"
                 maxLength={6}
                 autoFocus
+                accessibilityLabel="6 digit code"
                 style={styles.otpInputOverlay}
               />
             </Pressable>

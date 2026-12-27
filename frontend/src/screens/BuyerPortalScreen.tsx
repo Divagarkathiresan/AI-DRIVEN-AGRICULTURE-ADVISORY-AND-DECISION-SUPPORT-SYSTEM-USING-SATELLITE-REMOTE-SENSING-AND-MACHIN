@@ -165,7 +165,7 @@ function Marketplace({ onOrder }: { onOrder: () => void }) {
       </View>
       <Card style={styles.filterCard}>
         <View style={styles.filterCardHeader}>
-          <View style={styles.filterTitleRow}><View style={styles.filterIcon}><SlidersHorizontal size={18} color={palette.primary} /></View><View><Text style={styles.filterTitle}>Plan your purchase</Text><Text style={styles.filterSubtitle}>Search by crop, quality, location, or price.</Text></View></View>
+          <View style={styles.filterTitleRow}><View style={styles.filterIcon}><SlidersHorizontal size={18} color={palette.primary} /></View><View style={styles.filterCopy}><Text style={styles.filterTitle}>Plan your purchase</Text><Text style={styles.filterSubtitle}>Search by crop, quality, location, or price.</Text></View></View>
           <Pressable accessibilityRole="button" accessibilityLabel="Clear all filters" style={styles.clearButton} onPress={() => { setDraft(initialFilters); setFilters(initialFilters); setPage(1); setError(""); }}><Text style={styles.clearText}>Clear</Text></Pressable>
         </View>
         <View style={styles.filterSection}>
@@ -367,6 +367,7 @@ const styles = StyleSheet.create({
   filterCardHeader: { flexDirection: "row", gap: 10, justifyContent: "space-between", alignItems: "flex-start" },
   filterTitleRow: { flexDirection: "row", gap: 10, flex: 1 },
   filterIcon: { width: 38, height: 38, borderRadius: 14, backgroundColor: palette.lightGreen, alignItems: "center", justifyContent: "center" },
+  filterCopy: { flex: 1 },
   filterTitle: { color: palette.text, fontSize: 16, fontWeight: "900" },
   filterSubtitle: { color: palette.muted, fontSize: 12, fontWeight: "600", marginTop: 2, lineHeight: 17 },
   clearButton: { minHeight: 44, minWidth: 44, justifyContent: "center", alignItems: "center" },

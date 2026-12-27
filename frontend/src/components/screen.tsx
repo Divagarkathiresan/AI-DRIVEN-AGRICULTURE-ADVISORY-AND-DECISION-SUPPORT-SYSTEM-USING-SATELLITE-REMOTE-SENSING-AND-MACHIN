@@ -12,11 +12,13 @@ export function AppScreen({
   children,
   scroll = true,
   withNav = false,
+  showBack = true,
   navigation = withNav ? "farmer" : undefined,
 }: {
   children: React.ReactNode;
   scroll?: boolean;
   withNav?: boolean;
+  showBack?: boolean;
   navigation?: "farmer" | "buyer";
 }) {
   const { width } = useWindowDimensions();
@@ -33,7 +35,7 @@ export function AppScreen({
   };
   const screenChildren = (
     <>
-      {!isHome && <View style={styles.backRow}>
+      {showBack && !isHome && <View style={styles.backRow}>
         <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={goBack} style={styles.backButton}>
           <ArrowLeft size={21} color={palette.text} />
         </Pressable>

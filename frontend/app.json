@@ -9,13 +9,10 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon",
-      "bundleIdentifier": "com.sanjana.smartagricultureadvisory",
-      "googleServicesFile": "./GoogleService-Info.plist"
+      "bundleIdentifier": "com.sanjana.smartagricultureadvisory"
     },
     "android": {
       "package": "com.sanjana.smartagricultureadvisory",
-      "googleServicesFile": "./google-services.json",
-      "googleMobileAdsAppId": "ca-app-pub-3940256099942544~3347511713",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -38,8 +35,6 @@
           "imageWidth": 76
         }
       ],
-      "@react-native-firebase/app",
-      "@react-native-firebase/auth",
       "expo-location",
       "expo-secure-store"
     ],

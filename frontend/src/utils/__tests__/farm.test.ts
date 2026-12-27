@@ -4,7 +4,7 @@ import { test } from "node:test";
 // @ts-expect-error Node's TypeScript loader requires the source extension.
 import { getCropLifecycle, getExpectedStageForDay, getHarvestStatus } from "../../constants/cropLifecycle.ts";
 // @ts-expect-error Node's TypeScript loader requires the source extension.
-import { calendarDay, cropDayOnDate, formatCalendarDate, indiaDateString, validateReportRange } from "../farmDates.ts";
+import { calendarDay, cropDayOnDate, formatCalendarDate, indiaDateString, latestWeatherReport, validateReportRange } from "../farmDates.ts";
 // @ts-expect-error Node's TypeScript loader requires the source extension.
 import { farmSubmissionKey, parseFarmLocation } from "../farmInputs.ts";
 
@@ -57,4 +57,16 @@ test("a farm retry keeps its idempotency key until the submission changes", () =
   assert.equal(farmSubmissionKey(first, "first payload"), first);
   assert.notEqual(other.key, first.key);
   assert.notEqual(farmSubmissionKey(null, "first payload").key, first.key);
+});
+
+test("home weather chooses the last usable report on or before today in India", () => {
+  const today = indiaDateString(new Date("2026-12-27T18:31:00Z"));
+  const report = { farm_id: "farm", crop_name: "Tomato", weather: { temperature: 0 } };
+  const past = { ...report, report_date: "2026-12-27" };
+  const current = { ...report, report_date: "2026-12-28" };
+  const missingWeather = { ...current, weather: { temperature: null } };
+  const forecast = { ...report, report_date: "2026-12-29" };
+  assert.equal(latestWeatherReport([past, current, forecast], today), current);
+  assert.equal(latestWeatherReport([past, missingWeather, forecast], today), past);
+  assert.equal(latestWeatherReport([forecast], today), undefined);
 });

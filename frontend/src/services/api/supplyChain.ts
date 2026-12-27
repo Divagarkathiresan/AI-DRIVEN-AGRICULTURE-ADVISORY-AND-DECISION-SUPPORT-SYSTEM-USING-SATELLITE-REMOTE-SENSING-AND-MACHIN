@@ -1,4 +1,4 @@
-import { apiClient } from "./client";
+import { apiClient, UPLOAD_TIMEOUT_MS } from "./client";
 
 export type ListingFields = {
   crop_name: string;
@@ -94,10 +94,10 @@ export const getListings = async (page: number) =>
   (await apiClient.get<Page<Listing>>(`${base}/listings`, { params: { page } })).data;
 
 export const createListing = async (fields: ListingFields & { image: string }) =>
-  (await apiClient.post<Listing>(`${base}/listings`, fields)).data;
+  (await apiClient.post<Listing>(`${base}/listings`, fields, { timeout: UPLOAD_TIMEOUT_MS })).data;
 
 export const updateListing = async (id: string, fields: ListingFields & { version: number; image?: string }) =>
-  (await apiClient.put<Listing>(`${base}/listings/${id}`, fields)).data;
+  (await apiClient.put<Listing>(`${base}/listings/${id}`, fields, { timeout: UPLOAD_TIMEOUT_MS })).data;
 
 export const removeListing = async (id: string) => apiClient.delete(`${base}/listings/${id}`);
 
@@ -111,7 +111,7 @@ export const getEquipmentLentToMe = async (page: number) =>
   (await apiClient.get<Page<EquipmentListing>>(`${base}/equipment/lent-to-me`, { params: { page } })).data;
 
 export const createEquipmentListing = async (payload: EquipmentFields & { images: string[] }) =>
-  (await apiClient.post<EquipmentListing>(`${base}/equipment`, payload)).data;
+  (await apiClient.post<EquipmentListing>(`${base}/equipment`, payload, { timeout: UPLOAD_TIMEOUT_MS })).data;
 
 export const changeEquipmentStatus = async (id: string, action: EquipmentAction) =>
   (await apiClient.patch<EquipmentListing>(`${base}/equipment/${id}/${action}`)).data;

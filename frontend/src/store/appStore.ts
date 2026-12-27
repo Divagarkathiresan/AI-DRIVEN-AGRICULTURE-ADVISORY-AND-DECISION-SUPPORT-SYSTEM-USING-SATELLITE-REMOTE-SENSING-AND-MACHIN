@@ -3,8 +3,12 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { clearAuthSession, loadAuthSession, saveAuthSession } from "@/services/authStorage";
+import type { ChatMessagePayload } from "@/services/api/chat";
+import type { OrderRequest } from "@/services/api/supplyChain";
 import { farmSubmissionKey } from "@/utils/farmInputs";
 import type { AppNotification, AuthSession, CropPredictionResult, Farm, FarmDraft } from "@/types/domain";
+
+type FailedText = { payload: Pick<ChatMessagePayload, "client_id"> & { text: string }; error: string };
 
 const emptyAccountData = (userId = "") => ({
   ownerId: userId,
@@ -23,11 +27,16 @@ const emptyAccountData = (userId = "") => ({
   predictionResult: null,
   selectedFarm: null,
   notifications: [],
+  seenHarvestIds: [],
+  chatDrafts: {},
+  failedChatTexts: {},
+  orderAttempts: [],
 });
 
 type AppState = {
   auth: AuthSession;
   needsLogin: boolean;
+  sessionExpired: boolean;
   ownerId: string;
   addFarmDraft: FarmDraft;
   farmSubmission: ReturnType<typeof farmSubmissionKey> | null;
@@ -35,14 +44,23 @@ type AppState = {
   predictionResult: CropPredictionResult | null;
   selectedFarm: Farm | null;
   notifications: AppNotification[];
+  seenHarvestIds: string[];
+  chatDrafts: Record<string, string>;
+  failedChatTexts: Partial<Record<string, FailedText>>;
+  orderAttempts: OrderRequest[];
+  setChatDraft: (id: string, text: string) => void;
+  setFailedChatText: (id: string, failure?: FailedText) => void;
+  rememberOrderAttempt: (attempt: OrderRequest) => void;
+  forgetOrderAttempt: (requestId: string) => void;
   initializeAuth: () => Promise<void>;
   setAuthenticated: (session: Omit<AuthSession, "isAuthenticated">) => Promise<void>;
   logout: () => Promise<void>;
+  expireSession: (accessToken: string) => Promise<void>;
   updateFarmDraft: (values: Partial<FarmDraft>) => void;
   resetFarmDraft: (userId?: string) => void;
   setPredictionResult: (result: CropPredictionResult | null) => void;
   setSelectedFarm: (farm: Farm | null) => void;
-  addHarvestNotification: (notification: Omit<AppNotification, "createdAt" | "read">) => void;
+  addHarvestNotification: (notification: Omit<AppNotification, "createdAt" | "read">) => boolean;
   markNotificationsRead: () => void;
   clearNotifications: () => void;
 };
@@ -61,36 +79,53 @@ export const useAppStore = create<AppState>()(
     (set, get) => ({
       auth: defaultAuth,
       needsLogin: false,
+      sessionExpired: false,
       ...emptyAccountData(),
       initializeAuth: () => {
         initialization ??= (async () => {
           try {
             await useAppStore.persist?.rehydrate();
             const { session, needsLogin } = await loadAuthSession();
+            const sessionExpired = !session && (needsLogin || Boolean(get().ownerId));
             set({
-              ...(session?.userId === get().ownerId ? {} : emptyAccountData(session?.userId)),
+              ...(session && session.userId !== get().ownerId ? emptyAccountData(session.userId) : {}),
               auth: session ?? defaultAuth,
-              needsLogin,
+              needsLogin: sessionExpired,
+              sessionExpired,
             });
           } catch {
-            set({ ...emptyAccountData(), auth: defaultAuth, needsLogin: true });
+            set({ auth: defaultAuth, needsLogin: true, sessionExpired: true });
           }
         })();
         return initialization;
       },
       setAuthenticated: async (session) => {
-        const auth = { ...session, isAuthenticated: true };
+        const auth = { ...session, receivedAt: session.receivedAt ?? Date.now(), isAuthenticated: true };
         await saveAuthSession(auth);
         set({
           ...(session.userId === get().ownerId ? {} : emptyAccountData(session.userId)),
           auth,
           needsLogin: false,
+          sessionExpired: false,
         });
       },
       logout: async () => {
-        set({ ...emptyAccountData(), auth: defaultAuth, needsLogin: true });
+        set({ ...emptyAccountData(), auth: defaultAuth, needsLogin: true, sessionExpired: false });
         await clearAuthSession();
       },
+      expireSession: async (accessToken) => {
+        if (!accessToken || get().auth.accessToken !== accessToken) return;
+        set({ auth: defaultAuth, needsLogin: true, sessionExpired: true });
+        await clearAuthSession();
+      },
+      setChatDraft: (id, text) => set((state) => ({ chatDrafts: { ...state.chatDrafts, [id]: text } })),
+      setFailedChatText: (id, failure) => set((state) => ({ failedChatTexts: { ...state.failedChatTexts, [id]: failure } })),
+      rememberOrderAttempt: (attempt) => set((state) => ({
+        orderAttempts: [...state.orderAttempts.filter((item) => item.request_id !== attempt.request_id), attempt],
+      })),
+      forgetOrderAttempt: (requestId) => set((state) => ({
+        orderAttempts: state.orderAttempts.filter((item) => item.request_id !== requestId),
+      })),
       updateFarmDraft: (values) =>
         set((state) => ({ addFarmDraft: { ...state.addFarmDraft, ...values } })),
       resetFarmDraft: (userId) =>
@@ -103,17 +138,22 @@ export const useAppStore = create<AppState>()(
       },
       setPredictionResult: (result) => set({ predictionResult: result }),
       setSelectedFarm: (farm) => set({ selectedFarm: farm }),
-      addHarvestNotification: (notification) =>
-        set((state) => {
-          if (state.notifications.some((item) => item.id === notification.id)) return state;
-          return {
-            notifications: [{ ...notification, createdAt: new Date().toISOString(), read: false }, ...state.notifications],
-          };
-        }),
+      addHarvestNotification: (notification) => {
+        const { seenHarvestIds, notifications } = get();
+        if (seenHarvestIds.includes(notification.id) || notifications.some((item) => item.id === notification.id)) return false;
+        set({
+          seenHarvestIds: [...seenHarvestIds, notification.id],
+          notifications: [{ ...notification, createdAt: new Date().toISOString(), read: false }, ...notifications],
+        });
+        return true;
+      },
       markNotificationsRead: () => set((state) => ({
         notifications: state.notifications.map((notification) => ({ ...notification, read: true })),
       })),
-      clearNotifications: () => set({ notifications: [] }),
+      clearNotifications: () => set((state) => ({
+        notifications: [],
+        seenHarvestIds: [...new Set([...state.seenHarvestIds, ...state.notifications.map((item) => item.id)])],
+      })),
     }),
     {
       name: "smart-agriculture-state",
@@ -128,6 +168,7 @@ export const useAppStore = create<AppState>()(
         predictionResult: state.predictionResult,
         selectedFarm: state.selectedFarm,
         notifications: state.notifications,
+        seenHarvestIds: state.seenHarvestIds,
       }),
     },
   ),

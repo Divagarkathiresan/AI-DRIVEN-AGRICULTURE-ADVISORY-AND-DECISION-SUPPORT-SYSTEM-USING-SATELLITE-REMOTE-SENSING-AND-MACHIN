@@ -10,11 +10,21 @@ const storage = Platform.OS === "web"
   ? { read: AsyncStorage.getItem, write: AsyncStorage.setItem, remove: AsyncStorage.removeItem }
   : { read: SecureStore.getItemAsync, write: SecureStore.setItemAsync, remove: SecureStore.deleteItemAsync };
 
-export async function saveAuthSession(auth: AuthSession) {
-  const value = JSON.stringify(auth);
-  if (!parseAuthSession(value)) throw new Error("This session is invalid or has expired. Please log in again.");
-  await storage.write(AUTH_KEY, value);
-  if (Platform.OS !== "web") await AsyncStorage.removeItem(AUTH_KEY);
+let pendingWrite = Promise.resolve();
+
+function writeAuth(operation: () => Promise<void>) {
+  const write = pendingWrite.then(operation);
+  pendingWrite = write.catch(() => undefined);
+  return write;
+}
+
+export function saveAuthSession(auth: AuthSession) {
+  return writeAuth(async () => {
+    const value = JSON.stringify(auth);
+    if (!parseAuthSession(value)) throw new Error("This session is invalid or has expired. Please log in again.");
+    await storage.write(AUTH_KEY, value);
+    if (Platform.OS !== "web") await AsyncStorage.removeItem(AUTH_KEY);
+  });
 }
 
 export async function loadAuthSession(): Promise<{ session: AuthSession | null; needsLogin: boolean }> {
@@ -33,7 +43,9 @@ export async function loadAuthSession(): Promise<{ session: AuthSession | null; 
   return { session, needsLogin: !session };
 }
 
-export async function clearAuthSession() {
-  if (Platform.OS !== "web") await AsyncStorage.removeItem(AUTH_KEY);
-  await storage.remove(AUTH_KEY);
+export function clearAuthSession() {
+  return writeAuth(async () => {
+    if (Platform.OS !== "web") await AsyncStorage.removeItem(AUTH_KEY);
+    await storage.remove(AUTH_KEY);
+  });
 }

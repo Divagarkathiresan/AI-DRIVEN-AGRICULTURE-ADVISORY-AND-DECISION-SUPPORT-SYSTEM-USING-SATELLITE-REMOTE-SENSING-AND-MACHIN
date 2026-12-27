@@ -29,7 +29,7 @@ export function BuyerBottomNav() {
             style={styles.item}
             onPress={() => !active && (value === "notifications" ? router.push("/notifications" as never) : router.replace(`/buyer-portal?tab=${value}` as never))}
             accessibilityRole="tab"
-            accessibilityState={{ selected: active }}
+            aria-selected={active}
             accessibilityLabel={label}
           >
             <View style={[styles.iconBadge, active && styles.activeIconBadge]}>

@@ -1,4 +1,4 @@
-import type { EquipmentAction, EquipmentStatus, OrderStatus, PriceSuggestionRequest } from "../../services/api/supplyChain.ts";
+import type { EquipmentAction, EquipmentStatus, OrderRequest, OrderStatus, PriceSuggestionRequest } from "../../services/api/supplyChain.ts";
 
 export const formatPrice = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format;
 export const formatQuantity = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 }).format;
@@ -85,4 +85,37 @@ export function orderTotalMinor(quantity: number, price: number) {
 
 export function priceSuggestionKey({ farm_id, crop_name, variety, quality, quantity, unit, location }: PriceSuggestionRequest) {
   return JSON.stringify([farm_id, crop_name, variety, quality, quantity, unit, location]);
+}
+
+const sellingUnitOptions = [
+  { value: "gram", label: "Gram (g)" },
+  { value: "kilogram", label: "Kilogram (kg)" },
+  { value: "quintal", label: "Quintal (100 kg)" },
+  { value: "tonne", label: "Tonne (1,000 kg)" },
+] as const;
+
+const sellingUnitAliases: Record<string, string> = {
+  g: "gram", grams: "gram",
+  kg: "kilogram", kgs: "kilogram", kilograms: "kilogram",
+  q: "quintal", quintals: "quintal",
+  t: "tonne", ton: "tonne", tons: "tonne", tonnes: "tonne",
+};
+
+export function listingUnitOptions(unit: string) {
+  if (!unit) return sellingUnitOptions;
+  const normalized = unit.toLowerCase();
+  const canonical = Object.hasOwn(sellingUnitAliases, normalized) ? sellingUnitAliases[normalized] : normalized;
+  if (sellingUnitOptions.some((option) => option.value === canonical)) {
+    return sellingUnitOptions.map((option) => option.value === canonical ? { ...option, value: unit } : option);
+  }
+  return [...sellingUnitOptions, { value: unit, label: unit }];
+}
+
+export function isListingVersionConflict(status: number | undefined, message: string) {
+  return status === 409 && message === "Listing changed. Reload it before editing.";
+}
+
+export function findOrderReplay(attempts: OrderRequest[], listingId: string, quantity: number, address: string) {
+  return attempts.find((attempt) => attempt.listing_id === listingId
+    && attempt.quantity === quantity && attempt.delivery_address === address);
 }

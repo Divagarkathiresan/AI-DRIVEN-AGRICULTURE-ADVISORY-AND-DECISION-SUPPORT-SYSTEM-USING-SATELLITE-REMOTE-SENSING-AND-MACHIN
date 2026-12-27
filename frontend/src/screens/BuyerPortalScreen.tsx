@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Image, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Bell, CircleUserRound, ClipboardList, MapPin, Phone, Search, ShieldCheck, ShoppingBasket, SlidersHorizontal, Sparkles, Store, Tag, X } from "lucide-react-native";
@@ -11,11 +11,11 @@ import {
   ChoiceRow, LoadState, OrderList, PageControls, notificationsKey, supplyQuery, supplyStyles,
 } from "@/components/supply-chain/shared";
 import {
-  browseListings, getBuyerProfile, getListingDetail, getOrderNotifications, placeOrder, updateBuyerProfile, type Filters, type OrderRequest, type Profile,
+  browseListings, getBuyerProfile, getListingDetail, getOrderNotifications, placeOrder, updateBuyerProfile, type Filters, type Profile,
 } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
-import { formatPrice, formatQuantity, orderTotalMinor, parseAmount } from "@/components/supply-chain/logic";
+import { findOrderReplay, formatPrice, formatQuantity, orderTotalMinor, parseAmount } from "@/components/supply-chain/logic";
 import { ApiError } from "@/services/api/client";
 import { confirmAction } from "@/utils/confirm";
 import { newSubmissionId } from "@/utils/submissionId";
@@ -134,6 +134,7 @@ function BuyerAction({ title, body, icon, onPress }: { title: string; body: stri
 
 function Marketplace({ onOrder }: { onOrder: () => void }) {
   const userId = useAppStore((state) => state.auth.userId);
+  const orderAttempts = useAppStore((state) => state.orderAttempts);
   const [draft, setDraft] = useState(initialFilters);
   const [filters, setFilters] = useState(initialFilters);
   const [page, setPage] = useState(1);
@@ -194,7 +195,15 @@ function Marketplace({ onOrder }: { onOrder: () => void }) {
         {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
         <AppButton title="Search available crops" icon={<Search size={18} color="#FFFFFF" />} onPress={apply} />
       </Card>
-      <LoadState loading={market.isPending} error={market.error} retry={() => market.refetch()}>
+      {[...new Set(orderAttempts.map((attempt) => attempt.listing_id))].map((listingId) => {
+        const attempt = orderAttempts.findLast((item) => item.listing_id === listingId);
+        const listing = market.data?.items.find((item) => item.id === listingId);
+        if (!attempt) return null;
+        const quantity = `${formatQuantity(attempt.quantity)} ${attempt.expected_unit}`;
+        return <AppButton key={listingId} title={`Review unconfirmed order · ${listing?.crop_name ?? quantity}`}
+          variant="secondary" onPress={() => setSelectedId(listingId)} />;
+      })}
+      <LoadState loading={market.isPending} hasData={market.data !== undefined} error={market.error} retry={() => market.refetch()}>
         {market.data?.items.length === 0 && <Text style={supplyStyles.info}>No available crops match these filters.</Text>}
         {market.data?.items.map((listing) => (
           <Card key={listing.id} style={supplyStyles.card}>
@@ -211,68 +220,107 @@ function Marketplace({ onOrder }: { onOrder: () => void }) {
 }
 
 function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => void; onOrder: () => void }) {
-  const userId = useAppStore((state) => state.auth.userId);
+  const { userId, accessToken } = useAppStore((state) => state.auth);
+  const orderAttempts = useAppStore((state) => state.orderAttempts);
+  const pendingAttempt = orderAttempts.findLast((attempt) => attempt.listing_id === id);
   const queryClient = useQueryClient();
   const toast = useToast();
-  const [quantity, setQuantity] = useState("");
-  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [quantity, setQuantity] = useState(() => pendingAttempt ? String(pendingAttempt.quantity) : "");
+  const [deliveryAddress, setDeliveryAddress] = useState(() => pendingAttempt?.delivery_address ?? "");
   const [orderDialogVisible, setOrderDialogVisible] = useState(false);
+  const [reviewedChange, setReviewedChange] = useState("");
   const [error, setError] = useState("");
-  const request = useRef<OrderRequest | null>(null);
-  const detail = useQuery({ queryKey: [...supplyQuery(userId), "detail", id], queryFn: () => getListingDetail(id) });
+  const submitting = useRef(false);
+  const detail = useQuery({
+    queryKey: [...supplyQuery(userId), "detail", id], queryFn: () => getListingDetail(id), refetchOnMount: "always",
+  });
   const purchase = useMutation({
     mutationFn: placeOrder,
-    onSuccess: (order) => {
-      request.current = null;
+    onSuccess: (order, attempt) => {
+      const state = useAppStore.getState();
+      state.forgetOrderAttempt(attempt.request_id);
+      if (state.auth.accessToken !== accessToken) return;
       toast.show(`Order placed for ${formatPrice(order.total_price)}.`, "success");
       void queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
       setOrderDialogVisible(false);
       onOrder();
     },
-    onError: async (failure) => {
-      if (!(failure instanceof ApiError) || failure.status !== 409) {
-        setError(failure.message);
+    onError: async (failure, attempt) => {
+      const status = failure instanceof ApiError ? failure.status : undefined;
+      if (status === undefined || status >= 500) {
+        setError("We could not confirm your order. Check My Orders or retry with the same quantity and address.");
+        void queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
         return;
       }
-      request.current = null;
-      const message = "The listing price, unit, or stock may have changed. Review the refreshed details before ordering again.";
-      setError(message);
-      toast.show(message, "error");
-      await queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
+      if (status !== 401) useAppStore.getState().forgetOrderAttempt(attempt.request_id);
+      setError(failure.message);
+      if (status === 409) await queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
     },
+    onSettled: () => { submitting.current = false; },
   });
   const listing = detail.data;
   const amount = parseAmount(quantity, 3);
-  const totalMinor = listing && amount > 0 ? orderTotalMinor(amount, listing.price) : null;
+  const address = deliveryAddress.trim();
+  const replay = findOrderReplay(orderAttempts, id, amount, address);
+  const unit = replay?.expected_unit ?? listing?.unit ?? pendingAttempt?.expected_unit;
+  const price = replay?.expected_price ?? listing?.price;
+  const totalMinor = price !== undefined && amount > 0 ? orderTotalMinor(amount, price) : null;
+  const orderDetails = JSON.stringify([amount, address]);
+  const changingOrder = !!pendingAttempt && !replay;
 
-  const submit = () => {
-    if (purchase.isPending) return;
-    const address = deliveryAddress.trim();
-    if (request.current?.quantity === amount && request.current.delivery_address === address) {
-      setError("");
-      purchase.mutate(request.current);
-      return;
-    }
-    if (!listing || detail.isError || detail.isFetching) return;
-    if (!Number.isFinite(amount) || amount <= 0 || amount > listing.quantity) {
-      setError(`Enter a positive quantity up to ${formatQuantity(listing.quantity)} ${listing.unit} with at most 3 decimal places.`);
+  const submit = async () => {
+    if (submitting.current || purchase.isPending) return;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setError("Enter a positive quantity with at most 3 decimal places.");
       return;
     }
     if (address.length < 5) {
       setError("Enter a delivery address with at least 5 characters.");
       return;
     }
-    const payload = {
+
+    if (changingOrder && reviewedChange !== orderDetails) {
+      setError("Check My Orders for your previous attempt before placing a separate order.");
+      submitting.current = true;
+      try {
+        await queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
+        setReviewedChange(orderDetails);
+      } finally {
+        submitting.current = false;
+      }
+      return;
+    }
+    if (!replay) {
+      if (detail.isFetching) return;
+      if (!listing || detail.isError) {
+        setError("Could not confirm the current listing. Refresh it before placing a new order.");
+        void detail.refetch();
+        return;
+      }
+      if (amount > listing.quantity) {
+        setError(`Enter a quantity up to ${formatQuantity(listing.quantity)} ${listing.unit}.`);
+        return;
+      }
+    }
+    const payload = replay ?? (listing && {
       listing_id: id,
       quantity: amount,
       expected_price: listing.price,
       expected_unit: listing.unit,
       delivery_address: address,
       request_id: newSubmissionId("order"),
-    };
-    request.current = payload;
+    });
+    if (!payload) return;
+    submitting.current = true;
+    useAppStore.getState().rememberOrderAttempt(payload);
     setError("");
     purchase.mutate(payload);
+  };
+
+  const openDialog = () => {
+    setError("");
+    setReviewedChange("");
+    setOrderDialogVisible(true);
   };
 
   const closeDialog = () => {
@@ -282,7 +330,7 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
   return (
     <>
       <AppButton title="Back to marketplace" variant="ghost" onPress={onBack} loading={purchase.isPending} />
-      <LoadState loading={detail.isPending} error={detail.error} retry={() => detail.refetch()}>
+      <LoadState loading={detail.isPending} hasData={detail.data !== undefined} error={detail.error} retry={() => detail.refetch()}>
         {listing && (
           <Card style={supplyStyles.card}>
             <Image source={{ uri: listing.image }} style={supplyStyles.image} accessibilityLabel={`${listing.crop_name} crop image`} />
@@ -292,28 +340,36 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
             <Text style={supplyStyles.info}>Farmer · {listing.farmer.name || "Name unavailable"} · {listing.farmer.location || "Location unavailable"}</Text>
             <Text style={supplyStyles.strong}>Price · {formatPrice(listing.price)} per {listing.unit}</Text>
             <Text style={supplyStyles.info}>Available stock · {formatQuantity(listing.quantity)} {listing.unit}</Text>
-            <AppButton title="Place order" onPress={() => { setError(""); setOrderDialogVisible(true); }} />
+            <AppButton title={pendingAttempt ? "Review order attempt" : "Place order"} onPress={openDialog} />
           </Card>
         )}
       </LoadState>
-      {listing && !detail.isError && (
+      {pendingAttempt && !listing && <AppButton title="Review order attempt" onPress={openDialog} />}
+      {(listing || pendingAttempt) && (
         <Modal visible={orderDialogVisible} transparent animationType="fade" onRequestClose={closeDialog}>
-          <View style={styles.modalOverlay}>
+          <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.modalOverlay}>
             <View style={styles.orderDialog}>
-              <Pressable style={styles.dialogCloseButton} onPress={closeDialog} disabled={purchase.isPending} accessibilityRole="button" accessibilityLabel="Close place order dialog">
+              <Pressable style={styles.dialogCloseButton} onPress={closeDialog} aria-disabled={purchase.isPending}
+                disabled={purchase.isPending} accessibilityRole="button" accessibilityLabel="Close place order dialog">
                 <X size={20} color={palette.text} />
               </Pressable>
-              <Text style={styles.orderDialogTitle}>Place order</Text>
-              <Text style={styles.orderDialogCaption}>Enter the quantity and address where the farmer should deliver your {listing.crop_name}.</Text>
-              <FieldInput label={`Quantity to buy (${listing.unit})`} accessibilityLabel="Purchase quantity" value={quantity}
-                onChangeText={setQuantity} editable={!purchase.isPending} keyboardType="decimal-pad" />
-              <FieldInput label="Delivery address" accessibilityLabel="Delivery address" value={deliveryAddress}
-                onChangeText={setDeliveryAddress} editable={!purchase.isPending} maxLength={500} multiline numberOfLines={3} style={styles.addressInput} />
-              {totalMinor !== null && <Text style={supplyStyles.strong}>Total {formatPrice(totalMinor / 100)}</Text>}
-              {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
-              <AppButton title="Place order" loading={purchase.isPending || detail.isFetching} onPress={submit} />
+              <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.orderForm}>
+                <Text style={styles.orderDialogTitle}>Place order</Text>
+                <Text style={styles.orderDialogCaption}>{listing
+                  ? `Enter the quantity and address where the farmer should deliver your ${listing.crop_name}.`
+                  : "Review the quantity and address from your previous order attempt."}</Text>
+                <FieldInput label={`Quantity to buy (${unit})`} accessibilityLabel="Purchase quantity" value={quantity}
+                  onChangeText={(value) => { setQuantity(value); setError(""); }} editable={!purchase.isPending && !!listing} keyboardType="decimal-pad" />
+                <FieldInput label="Delivery address" accessibilityLabel="Delivery address" value={deliveryAddress}
+                  onChangeText={(value) => { setDeliveryAddress(value); setError(""); }} editable={!purchase.isPending && !!listing} maxLength={500} multiline numberOfLines={3} style={styles.addressInput} />
+                {totalMinor !== null && <Text style={supplyStyles.strong}>Total {formatPrice(totalMinor / 100)}</Text>}
+                {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
+                {pendingAttempt && <AppButton title="My Orders" variant="secondary" disabled={purchase.isPending} onPress={onOrder} />}
+                <AppButton title={replay ? "Retry order" : changingOrder && reviewedChange === orderDetails ? "Place a separate order" : "Place order"}
+                  loading={purchase.isPending || (!replay && detail.isFetching)} onPress={() => { void submit(); }} />
+              </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
       )}
     </>
@@ -326,7 +382,7 @@ function BuyerProfile({ onLogout, loggingOut }: { onLogout: () => void; loggingO
   const profile = useQuery({ queryKey, queryFn: getBuyerProfile });
   return (
     <>
-      <LoadState loading={profile.isPending} error={profile.error} retry={() => profile.refetch()}>
+      <LoadState loading={profile.isPending} hasData={profile.data !== undefined} error={profile.error} retry={() => profile.refetch()}>
         {profile.data && <ProfileEditor profile={profile.data} queryKey={queryKey} />}
       </LoadState>
       <AppButton title="Log out" variant="ghost" loading={loggingOut} onPress={onLogout} />
@@ -383,7 +439,8 @@ const styles = StyleSheet.create({
   ordersTitle: { color: palette.text, fontWeight: "900", fontSize: 15 },
   ordersSubtitle: { color: palette.muted, fontSize: 12, marginTop: 2, fontWeight: "600" },
   modalOverlay: { flex: 1, backgroundColor: "rgba(21, 36, 20, 0.42)", alignItems: "center", justifyContent: "center", padding: 18 },
-  orderDialog: { width: "100%", maxWidth: 430, borderRadius: 22, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: palette.border, paddingHorizontal: 18, paddingTop: 48, paddingBottom: 18, gap: 13 },
+  orderForm: { gap: 13 },
+  orderDialog: { maxHeight: "96%", width: "100%", maxWidth: 430, borderRadius: 22, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: palette.border, paddingHorizontal: 18, paddingTop: 48, paddingBottom: 18 },
   dialogCloseButton: { position: "absolute", top: 10, right: 10, width: 44, height: 44, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: palette.lightGreen },
   orderDialogTitle: { color: palette.text, fontSize: 22, fontWeight: "900" },
   orderDialogCaption: { color: palette.muted, fontWeight: "600", lineHeight: 20 },

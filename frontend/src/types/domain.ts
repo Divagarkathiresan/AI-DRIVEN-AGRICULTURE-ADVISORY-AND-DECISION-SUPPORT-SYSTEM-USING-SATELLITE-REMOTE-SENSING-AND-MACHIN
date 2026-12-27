@@ -68,6 +68,7 @@ export type AuthSession = {
   name?: string;
   userId: string;
   accessToken: string;
+  receivedAt?: number;
 };
 
 export type IrrigationReport = {

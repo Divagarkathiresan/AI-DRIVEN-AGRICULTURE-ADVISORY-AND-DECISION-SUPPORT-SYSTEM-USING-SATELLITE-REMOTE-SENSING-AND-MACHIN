@@ -63,7 +63,7 @@ export const fetchCurrentAccount = async () =>
 
 export const verifyOtpWithBackend = async (payload: { phone: string; otp: string; name?: string; role?: AccountRole }) => {
   const { data } = await apiClient.post<AccountIdentity & { access_token: string }>("/auth/verify-otp", payload);
-  return { userId: data.userId, accessToken: data.access_token, phone: data.phone, name: data.name, role: data.role };
+  return { userId: data.userId, accessToken: data.access_token, phone: data.phone, name: data.name, role: data.role, receivedAt: Date.now() };
 };
 
 export const predictCrop = async (payload: CropPredictionInput): Promise<CropPredictionResult> => {

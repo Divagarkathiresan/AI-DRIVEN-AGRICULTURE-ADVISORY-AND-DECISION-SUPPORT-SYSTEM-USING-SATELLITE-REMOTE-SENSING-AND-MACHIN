@@ -5,12 +5,13 @@ import { ArrowLeft, CalendarDays, CloudRain, Droplets, Gauge, Satellite, Sprout,
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { AppScreen } from "@/components/screen";
-import { AppButton, Card, SectionHeader } from "@/components/ui";
+import { AppButton, Card, RefreshNote, SectionHeader } from "@/components/ui";
 import { getCropLifecycle, getExpectedStageForDay } from "@/constants/cropLifecycle";
 import { useFarmerFarms, useFarmReport } from "@/hooks/use-farmer-data";
 import { backendImageUrl } from "@/services/api/client";
 import { palette } from "@/theme/agriculture";
 import type { IrrigationReport } from "@/types/domain";
+import { formatFarmArea } from "@/utils/farmInputs";
 import { cropDayOnDate, formatCalendarDate, validateReportRange } from "@/utils/farmDates";
 
 const placeholder = "Unavailable";
@@ -52,15 +53,15 @@ export function DailyReportScreen() {
     return <AppScreen showBack={false}><Header title={title} subtitle={dateLabel} onBack={goBack} /><DailySkeleton /></AppScreen>;
   }
 
-  if (farms.isError || query.isError) {
-    const error = farms.error ?? query.error;
+  if (farms.isLoadingError || query.isLoadingError) {
+    const error = farms.isLoadingError ? farms.error : query.error;
     return (
       <AppScreen showBack={false}>
         <Header title={title} subtitle={dateLabel} onBack={goBack} />
         <Card style={styles.centerCard}>
-          <Text style={styles.errorTitle}>{farms.isError ? "Unable to load farms." : "Unable to load irrigation report."}</Text>
+          <Text style={styles.errorTitle}>{farms.isLoadingError ? "Unable to load farms." : "Unable to load irrigation report."}</Text>
           <Text style={styles.muted}>{error?.message}</Text>
-          <AppButton title="Retry" onPress={() => farms.isError ? farms.refetch() : query.refetch()} />
+          <AppButton title="Retry" onPress={() => farms.isLoadingError ? farms.refetch() : query.refetch()} />
         </Card>
       </AppScreen>
     );
@@ -93,6 +94,8 @@ export function DailyReportScreen() {
     <AppScreen showBack={false}>
       <Header title={cropDay === null ? title : `Day ${cropDay}`} subtitle={formatDate(report.report_date)} onBack={goBack} />
 
+      {farms.isRefetchError && <RefreshNote>Could not refresh farm details.</RefreshNote>}
+      {query.isRefetchError && <RefreshNote>Could not refresh the irrigation report.</RefreshNote>}
       <Card style={styles.summaryCard}>
         <View style={styles.summaryIcon}>
           <Sprout size={22} color="#FFFFFF" />
@@ -274,7 +277,7 @@ const formatLiters = (value?: number | null) => {
 };
 
 const formatArea = (value?: number | null, unit?: string | null) => {
-  const formatted = formatNumber(value);
+  const formatted = formatFarmArea(value);
   return formatted === placeholder ? placeholder : `${formatted} ${unit || ""}`.trim();
 };
 

@@ -5,13 +5,13 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-nati
 import { CloudSun, Leaf, Package, MessageCircle, Plus, Store, TestTube2, UserRound } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
-import { AppButton, Card, SectionHeader } from "@/components/ui";
+import { AppButton, Card, RefreshNote, SectionHeader } from "@/components/ui";
 import { Illustration } from "@/components/illustrations";
 import { useFarmerAccount, useFarmerFarms, useFarmReports } from "@/hooks/use-farmer-data";
 import { fetchChatUnreadCount } from "@/services/api/chat";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
-import { formatCalendarDate } from "@/utils/farmDates";
+import { formatCalendarDate, latestWeatherReport } from "@/utils/farmDates";
 
 export function HomeScreen() {
   const auth = useAppStore((state) => state.auth);
@@ -22,8 +22,7 @@ export function HomeScreen() {
   const currentFarm = farms.data?.find((farm) => (farm._id ?? farm.id) === selectedId) ?? farms.data?.[0];
   const currentFarmId = currentFarm?._id ?? currentFarm?.id;
   const reports = useFarmReports(currentFarmId);
-  const weatherReport = reports.data?.findLast((report) => report.weather &&
-    Object.values(report.weather).some((value) => typeof value === "number"));
+  const weatherReport = latestWeatherReport(reports.data);
   const weather = weatherReport?.weather;
   const unreadChats = useQuery({ queryKey: ["chat-unread", auth.userId], queryFn: fetchChatUnreadCount, refetchInterval: 10000 });
   const unreadCount = unreadChats.data;
@@ -45,13 +44,16 @@ export function HomeScreen() {
       <View>
         <Text style={styles.greeting}>Hello, {account.data?.name || auth.name || "Farmer"} 👋</Text>
         <Text style={styles.caption}>Here&apos;s what&apos;s happening in your farm today.</Text>
-        {account.isError && <AppButton title="Retry account details" variant="ghost" onPress={() => account.refetch()} />}
-        {unreadChats.isError && <AppButton title="Retry unread count" variant="ghost" onPress={() => unreadChats.refetch()} />}
+        {account.isRefetchError && <RefreshNote>Could not refresh account details.</RefreshNote>}
+        {account.isLoadingError && <AppButton title="Retry account details" variant="ghost" onPress={() => account.refetch()} />}
+        {unreadChats.isRefetchError && <RefreshNote>Could not refresh the unread count.</RefreshNote>}
+        {unreadChats.isLoadingError && <AppButton title="Retry unread count" variant="ghost" onPress={() => unreadChats.refetch()} />}
       </View>
 
+      {currentFarmId && reports.isRefetchError && <RefreshNote>Could not refresh farm weather.</RefreshNote>}
       {currentFarmId && (reports.isPending ? (
         <ActivityIndicator color={palette.primary} accessibilityLabel="Loading farm weather" />
-      ) : reports.isError ? (
+      ) : reports.isLoadingError ? (
         <Card>
           <Text style={styles.cardMeta}>Unable to load farm weather.</Text>
           <AppButton title="Retry weather" variant="secondary" onPress={() => reports.refetch()} />
@@ -87,9 +89,10 @@ export function HomeScreen() {
       </View>
 
       <SectionHeader title="Farm Overview" />
+      {farms.isRefetchError && <RefreshNote>Could not refresh your farms.</RefreshNote>}
       {farms.isPending ? (
         <ActivityIndicator color={palette.primary} accessibilityLabel="Loading farms" />
-      ) : farms.isError ? (
+      ) : farms.isLoadingError ? (
         <Card>
           <Text accessibilityRole="alert" style={styles.cardMeta}>Unable to load your farms.</Text>
           <AppButton title="Retry farms" variant="secondary" onPress={() => farms.refetch()} />

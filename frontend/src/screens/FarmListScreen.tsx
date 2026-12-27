@@ -5,17 +5,18 @@ import { router } from "expo-router";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 
 import { AppScreen } from "@/components/screen";
-import { AgricultureIllustration, AnimatedCard, AppButton, Card, SectionHeader } from "@/components/ui";
+import { AgricultureIllustration, AnimatedCard, AppButton, Card, RefreshNote, SectionHeader } from "@/components/ui";
 import { useFarmerFarms } from "@/hooks/use-farmer-data";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
+import { formatFarmArea } from "@/utils/farmInputs";
 import type { Farm } from "@/types/domain";
 
 const EMPTY_FARMS: Farm[] = [];
 
 export function FarmListScreen() {
   const setSelectedFarm = useAppStore((state) => state.setSelectedFarm);
-  const { data = EMPTY_FARMS, error, isLoading, isRefetching, refetch } = useFarmerFarms();
+  const { data = EMPTY_FARMS, error, isLoading, isLoadingError, isRefetchError, isRefetching, refetch } = useFarmerFarms();
 
   const openFarm = (farm: Farm) => {
     const farmId = farm._id || farm.id;
@@ -27,9 +28,10 @@ export function FarmListScreen() {
   return (
     <AppScreen withNav scroll={false}>
       <SectionHeader title="Farm List" caption="Your backend-synced farm profiles and crop plans." />
+      {isRefetchError && <RefreshNote>Could not refresh your farms.</RefreshNote>}
       {isLoading ? (
         <LoadingList />
-      ) : error ? (
+      ) : isLoadingError ? (
         <View style={styles.empty}>
           <Text style={styles.emptyTitle}>Unable to Load Farms</Text>
           <Text style={styles.emptyText}>{error.message || "Please check your connection and try again."}</Text>
@@ -75,7 +77,7 @@ function LoadingList() {
 }
 
 function FarmCard({ farm, index, onPress }: { farm: Farm; index: number; onPress: () => void }) {
-  const area = typeof farm.area?.value === "number" && farm.area.unit ? `${farm.area.value} ${farm.area.unit}` : "Area unavailable";
+  const area = typeof farm.area?.value === "number" && farm.area.unit ? `${formatFarmArea(farm.area.value)} ${farm.area.unit}` : "Area unavailable";
   const latitude = farm.location?.latitude;
   const longitude = farm.location?.longitude;
   const location =

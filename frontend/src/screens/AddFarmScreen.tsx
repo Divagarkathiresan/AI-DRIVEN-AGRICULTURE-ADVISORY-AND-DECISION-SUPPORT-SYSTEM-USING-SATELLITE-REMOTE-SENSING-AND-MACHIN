@@ -113,13 +113,13 @@ export function AddFarmScreen() {
         if (!granted) throw new Error("Location permission was denied.");
         if (revision !== locationRevision.current) return;
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
-          .catch(() => Location.getLastKnownPositionAsync());
+          .catch(() => Location.getLastKnownPositionAsync({ maxAge: 5 * 60 * 1000, requiredAccuracy: 100 }));
         if (!position) throw new Error("GPS is unavailable.");
         coordinates = position.coords;
       }
       if (revision === locationRevision.current) setFarmLocation(coordinates.latitude, coordinates.longitude);
     } catch {
-      if (revision === locationRevision.current) toast.show("Current location is unavailable. Choose it on the map or enter coordinates.", "error");
+      if (revision === locationRevision.current) toast.show("Current location is unavailable. Enter coordinates manually.", "error");
     } finally {
       gpsRequest.current = false;
       setGpsPending(false);
@@ -150,7 +150,7 @@ export function AddFarmScreen() {
   return (
     <AppScreen withNav>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.form}>
-        <SectionHeader title="Add Farm" caption="Choose your farm location by tapping the map, using GPS, or entering coordinates." />
+        <SectionHeader title="Add Farm" caption="Set your farm location using GPS or coordinates." />
         <Card style={styles.formCard}>
           <Controller control={control} name="farm_name" render={({ field, fieldState }) => (
             <FieldInput label="Farm Name" maxLength={100} value={field.value} onChangeText={field.onChange} error={fieldState.error?.message} />
@@ -169,7 +169,7 @@ export function AddFarmScreen() {
                 <Text style={styles.locationHint}>Area unit</Text>
                 <View style={styles.row}>
                   {(["acre", "hectare"] as const).map((unit) => (
-                    <Pressable key={unit} accessibilityRole="radio" accessibilityState={{ checked: field.value === unit }}
+                    <Pressable key={unit} accessibilityRole="radio" aria-checked={field.value === unit}
                       onPress={() => field.onChange(unit)} style={[styles.unitChoice, field.value === unit && styles.selectedUnit]}>
                       <Text style={styles.locationTitle}>{unit === "acre" ? "Acre" : "Hectare"}</Text>
                     </Pressable>

@@ -18,6 +18,7 @@ import { palette, radius, shadow } from "@/theme/agriculture";
 
 type ButtonProps = {
   title: string;
+  checked?: boolean;
   onPress?: (event: GestureResponderEvent) => void;
   variant?: "primary" | "secondary" | "ghost";
   loading?: boolean;
@@ -28,6 +29,7 @@ type ButtonProps = {
 
 export const AppButton = memo(function AppButton({
   title,
+  checked,
   onPress,
   variant = "primary",
   loading,
@@ -46,9 +48,11 @@ export const AppButton = memo(function AppButton({
 
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole={checked === undefined ? "button" : "radio"}
       accessibilityLabel={title}
-      accessibilityState={{ disabled: Boolean(loading || disabled), busy: Boolean(loading) }}
+      aria-checked={checked}
+      aria-disabled={Boolean(loading || disabled)}
+      aria-busy={Boolean(loading)}
       disabled={loading || disabled}
       onPress={handlePress}
       onPressIn={() => Animated.spring(scale, { toValue: 0.97, useNativeDriver: true }).start()}
@@ -61,6 +65,10 @@ export const AppButton = memo(function AppButton({
     </Pressable>
   );
 });
+
+export function RefreshNote({ children }: { children: React.ReactNode }) {
+  return <Text aria-live="polite" style={styles.refreshNote}>{children}</Text>;
+}
 
 type InputProps = TextInputProps & {
   label: string;
@@ -79,7 +87,7 @@ export function FieldInput({ label, error, left, right, style, ...props }: Input
           accessibilityLabel={label}
           {...props}
           placeholderTextColor="#8C9685"
-          style={[styles.input, style]}
+          style={[styles.input, props.multiline && styles.multilineInput, style]}
         />
         {right}
       </View>
@@ -191,6 +199,7 @@ export function AgricultureIllustration({ variant = 0 }: { variant?: number }) {
 }
 
 const styles = StyleSheet.create({
+  refreshNote: { color: palette.muted, fontSize: 13 },
   button: {
     minHeight: 54,
     borderRadius: radius.pill,
@@ -244,6 +253,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     overflow: "hidden",
   },
+  multilineInput: { paddingTop: 12, paddingBottom: 12, textAlignVertical: "top" },
   input: {
     flex: 1,
     minHeight: 52,

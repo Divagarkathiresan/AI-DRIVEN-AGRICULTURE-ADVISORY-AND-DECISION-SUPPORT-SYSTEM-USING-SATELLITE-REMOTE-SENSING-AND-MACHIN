@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { router, useIsFocused } from "expo-router";
+import { useIsFocused } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BellRing, Sprout } from "lucide-react-native";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { BellRing, Sprout } from "lucide-react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card } from "@/components/ui";
@@ -80,16 +80,13 @@ export function NotificationsScreen() {
   return (
     <AppScreen navigation={role === "buyer" ? "buyer" : "farmer"}>
       <View style={styles.header}>
-        <Pressable style={styles.backButton} onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back">
-          <ArrowLeft size={20} color={palette.text} />
-        </Pressable>
         <View style={styles.headerCopy}>
           <Text style={styles.title}>Notifications</Text>
           <Text style={styles.subtitle}>Farm and order updates</Text>
         </View>
         {(allNotifications.length > 0 || page > 1) && <AppButton title="Clear all" variant="ghost" loading={clearAll.isPending} onPress={() => clearAll.mutate()} />}
       </View>
-      <LoadState loading={orderNotifications.isPending} error={orderNotifications.error} retry={() => orderNotifications.refetch()}>
+      <LoadState loading={orderNotifications.isPending} hasData={orderNotifications.data !== undefined || allNotifications.length > 0} error={orderNotifications.error} retry={() => orderNotifications.refetch()}>
         {markError && markedPage?.page === page && shownUnreadIds.length > 0 && (
           <Card style={supplyStyles.card}>
             <Text accessibilityRole="alert" style={supplyStyles.error}>Unable to mark notifications as read. {markError.message}</Text>
@@ -122,7 +119,6 @@ export function NotificationsScreen() {
 const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", gap: 12 },
   headerCopy: { flex: 1 },
-  backButton: { width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#FFFFFF" },
   title: { color: palette.text, fontSize: 24, fontWeight: "900" },
   subtitle: { color: palette.muted, fontWeight: "700", marginTop: 2 },
   notification: { flexDirection: "row", gap: 12, alignItems: "flex-start" },

@@ -1,14 +1,14 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Stack, ThemeProvider } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Text, View } from "react-native";
+import { ActivityIndicator, AppState, Platform, Text, View } from "react-native";
 
 import { useAppStore } from "@/store/appStore";
 import { ToastProvider } from "@/components/toast";
 import { apiConfigurationError } from "@/services/api/client";
-import { tokenExpiry } from "@/utils/authSession";
+import { remainingSessionMs } from "@/utils/authSession";
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
@@ -22,10 +22,15 @@ const queryClient = new QueryClient({
 export default function RootLayout() {
   const initializeAuth = useAppStore((state) => state.initializeAuth);
   const auth = useAppStore((state) => state.auth);
-  const logout = useAppStore((state) => state.logout);
+  const expireSession = useAppStore((state) => state.expireSession);
   const [ready, setReady] = useState(false);
   useEffect(() => useAppStore.subscribe((session, previous) => {
-    if (session.auth.accessToken !== previous.auth.accessToken) queryClient.clear();
+    if (session.ownerId !== previous.ownerId) {
+      queryClient.clear();
+    } else if (session.auth.accessToken !== previous.auth.accessToken) {
+      void queryClient.cancelQueries();
+      void queryClient.invalidateQueries({ refetchType: "none" });
+    }
   }), []);
   useEffect(() => {
     void initializeAuth().finally(() => setReady(true));
@@ -37,11 +42,28 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (!auth.accessToken) return;
-    const expires = tokenExpiry(auth.accessToken) ?? 0;
-    const expireSession = () => { void logout().catch(() => undefined); };
-    const interval = setTimeout(expireSession, Math.max(0, Math.min(expires - Date.now(), 2_147_483_647)));
-    return () => clearTimeout(interval);
-  }, [auth.accessToken, logout]);
+    const remaining = remainingSessionMs(auth);
+    if (remaining === null) return;
+    const deadline = performance.now() + remaining;
+    let timer: ReturnType<typeof setTimeout>;
+    const scheduleExpiry = () => {
+      const delay = deadline - performance.now();
+      if (delay <= 0) {
+        void expireSession(auth.accessToken).catch(() => undefined);
+        return;
+      }
+      timer = setTimeout(scheduleExpiry, Math.min(delay, 2_147_483_647));
+    };
+    scheduleExpiry();
+    return () => clearTimeout(timer);
+  }, [auth, expireSession]);
+
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    if (AppState.currentState) focusManager.setFocused(AppState.currentState === "active");
+    const subscription = AppState.addEventListener("change", (state) => focusManager.setFocused(state === "active"));
+    return () => subscription.remove();
+  }, []);
 
   if (apiConfigurationError) {
     return (

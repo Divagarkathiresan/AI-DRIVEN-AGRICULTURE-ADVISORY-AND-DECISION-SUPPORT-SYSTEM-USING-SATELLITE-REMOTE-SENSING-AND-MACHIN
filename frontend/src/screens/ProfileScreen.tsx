@@ -9,7 +9,7 @@ import { useToast } from "@/components/toast";
 import { confirmAction } from "@/utils/confirm";
 import { Illustration } from "@/components/illustrations";
 import { AppScreen } from "@/components/screen";
-import { AppButton, Card } from "@/components/ui";
+import { AppButton, Card, RefreshNote } from "@/components/ui";
 import { useFarmerAccount } from "@/hooks/use-farmer-data";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
@@ -41,7 +41,8 @@ export function ProfileScreen() {
         </View>
       </View>
 
-      {account.isError && (
+      {account.isRefetchError && <RefreshNote>Could not refresh your profile.</RefreshNote>}
+      {account.isLoadingError && (
         <Card>
           <Text accessibilityRole="alert">Unable to refresh your profile.</Text>
           <AppButton title="Retry profile" variant="secondary" onPress={() => account.refetch()} />
@@ -53,7 +54,7 @@ export function ProfileScreen() {
           <Text style={styles.menuLabel}>Farm details</Text>
           <ChevronRight size={18} color={palette.caption} />
         </Pressable>
-        <Pressable accessibilityRole="button" style={styles.menuRow} onPress={() => handleLogout.mutate()} disabled={handleLogout.isPending}>
+        <Pressable accessibilityRole="button" style={styles.menuRow} onPress={() => handleLogout.mutate()} aria-disabled={handleLogout.isPending} aria-busy={handleLogout.isPending} disabled={handleLogout.isPending}>
           <View style={[styles.menuIcon, styles.logoutIcon]}>
             <LogOut size={20} color={palette.danger} />
           </View>

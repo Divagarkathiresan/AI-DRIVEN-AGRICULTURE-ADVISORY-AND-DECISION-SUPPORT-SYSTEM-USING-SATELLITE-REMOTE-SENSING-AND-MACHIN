@@ -18,3 +18,9 @@ export function farmSubmissionKey(previous: { fingerprint: string; key: string }
   if (previous?.fingerprint === fingerprint) return previous;
   return { fingerprint, key: `farm-${Date.now().toString(36)}-${Math.floor(Math.random() * 36 ** 8).toString(36).padStart(8, "0")}-${Math.floor(Math.random() * 36 ** 8).toString(36).padStart(8, "0")}` };
 }
+
+export function formatFarmArea(value?: number | null) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value.toLocaleString(undefined, { maximumFractionDigits: 3 })
+    : "Unavailable";
+}

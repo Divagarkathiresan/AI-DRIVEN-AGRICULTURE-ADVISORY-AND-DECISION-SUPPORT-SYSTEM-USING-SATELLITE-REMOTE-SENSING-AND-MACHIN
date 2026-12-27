@@ -4,7 +4,7 @@ import { create, isAxiosError, type AxiosResponse } from "axios";
 
 import { useAppStore } from "@/store/appStore";
 import { canRetryRequest, resolveImageUrl, retryAfterSeconds } from "@/utils/apiRules";
-import { tokenExpiry } from "@/utils/authSession";
+import { sessionExpiredMessage } from "@/utils/authSession";
 
 const configuredBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
 
@@ -37,14 +37,18 @@ export const backendImageUrl = (path?: string | null) => resolveImageUrl(API_BAS
 export class ApiError extends Error {
   readonly status?: number;
   readonly retryAfterSeconds?: number;
+  readonly timedOut: boolean;
 
-  constructor(message: string, status?: number, retryAfter?: number) {
+  constructor(message: string, status?: number, retryAfter?: number, timedOut = false) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.retryAfterSeconds = retryAfter;
+    this.timedOut = timedOut;
   }
 }
+
+export const UPLOAD_TIMEOUT_MS = 90_000;
 
 export const apiClient = create({ baseURL: API_BASE_URL, timeout: 12000 });
 
@@ -59,10 +63,14 @@ function waitMessage(retryAfter?: number) {
   return `Try again in ${amount} ${unit}${amount === 1 ? "" : "s"}.`;
 }
 
+function isTimeout({ response, code }: RequestError) {
+  return code === "ECONNABORTED" || code === "ETIMEDOUT" || response?.status === 504;
+}
+
 function getErrorMessage({ response, code }: RequestError, retryAfter?: number) {
   const status = response?.status;
   if (status === 429) return `Too many requests. ${waitMessage(retryAfter)}`;
-  if (code === "ECONNABORTED" || code === "ETIMEDOUT" || status === 504) return "The request timed out. Please try again.";
+  if (isTimeout({ response, code })) return "The request timed out. Please try again.";
   if (!status) return "Unable to reach the server. Check your connection and try again.";
   if (status >= 500) return "The service is temporarily unavailable. Please try again later.";
 
@@ -93,13 +101,7 @@ apiClient.interceptors.request.use((config) => {
     throw new ApiError("Your session changed. Please try again.");
   }
   metadata.sessionToken = token;
-  if (token) {
-    if ((tokenExpiry(token) ?? 0) <= Date.now()) {
-      void state.logout().catch(() => undefined);
-      throw new ApiError("Your session has expired. Please log in again.");
-    }
-    config.headers.set("Authorization", `Bearer ${token}`);
-  }
+  if (token) config.headers.set("Authorization", `Bearer ${token}`);
   if (config.data instanceof FormData) config.headers.setContentType(false);
   return config;
 });
@@ -111,9 +113,8 @@ apiClient.interceptors.response.use(
     const status = error.response?.status;
     const config = error.config as (typeof error.config & RequestMetadata) | undefined;
     if (status === 401 && config?.sessionToken) {
-      const state = useAppStore.getState();
-      if (config.sessionToken === state.auth.accessToken) void state.logout().catch(() => undefined);
-      throw new ApiError("Your session has expired. Please log in again.", status);
+      void useAppStore.getState().expireSession(config.sessionToken).catch(() => undefined);
+      throw new ApiError(sessionExpiredMessage, status);
     }
 
     if (config && !config.signal?.aborted && error.code !== "ERR_CANCELED"
@@ -128,6 +129,6 @@ apiClient.interceptors.response.use(
     if (status === 503 && config?.url === "/disease/predict") {
       throw new ApiError(`Disease detection is temporarily unavailable. ${waitMessage(retryAfter)}`, status, retryAfter);
     }
-    throw new ApiError(getErrorMessage(error, retryAfter), status, retryAfter);
+    throw new ApiError(getErrorMessage(error, retryAfter), status, retryAfter, isTimeout(error));
   },
 );

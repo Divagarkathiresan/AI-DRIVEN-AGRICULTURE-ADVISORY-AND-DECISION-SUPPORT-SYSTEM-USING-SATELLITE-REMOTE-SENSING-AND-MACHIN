@@ -1,11 +1,16 @@
 import React from "react";
-import { StyleSheet, Text, View } from "react-native";
+import Constants from "expo-constants";
+import { Platform, StyleSheet, Text, View } from "react-native";
 import MapView, { type MapPressEvent, Marker } from "react-native-maps";
 
 import { palette } from "@/theme/agriculture";
 import type { FarmMapProps } from "./farm-map";
 
 export function FarmMap({ location, onLocationChange }: FarmMapProps) {
+  if (Platform.OS === "android" && Constants.expoConfig?.extra?.hasAndroidGoogleMapsKey !== true) {
+    return <Text style={styles.hint}>Use GPS or enter the farm coordinates manually.</Text>;
+  }
+
   const handleMapPress = (event: MapPressEvent) => {
     const { latitude, longitude } = event.nativeEvent.coordinate;
     onLocationChange(latitude, longitude);

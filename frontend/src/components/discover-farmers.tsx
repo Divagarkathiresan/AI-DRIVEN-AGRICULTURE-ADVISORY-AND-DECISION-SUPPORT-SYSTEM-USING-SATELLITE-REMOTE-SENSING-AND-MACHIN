@@ -1,10 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, UserRound, UserRoundPlus } from "lucide-react-native";
 import { ApiError, apiClient } from "@/services/api/client";
 import { palette } from "@/theme/agriculture";
-import { AppButton } from "@/components/ui";
+import { AppButton, RefreshNote } from "@/components/ui";
 import { useAppStore } from "@/store/appStore";
 
 type Recommendation = { id: string; name: string; location: string; distance_band: "Within 25 km" | "Within 50 km" | "Within 100 km" | "More than 100 km" | null; crops: string[]; farming_method: string | null; experience: number | string | null; score: number | null; same_crop: boolean; reason: string; connection_status: "connect" | "requested" | "accept" | "connected" };
@@ -13,15 +13,21 @@ const filters = ["For You", "Nearby", "Same Crop", "Experienced"] as const;
 export function DiscoverFarmers({ onMessage, opening }: { onMessage: (id: string) => void; opening: boolean }) {
   const userId = useAppStore((state) => state.auth.userId);
   const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
   const [filter, setFilter] = useState<typeof filters[number]>("For You");
-  const recommendations = useQuery({ queryKey: ["farmer-recommendations", userId, search], queryFn: async () => (await apiClient.get<{ farmers: Recommendation[] }>("/farmer-connect/recommendations", { params: { q: search } })).data.farmers });
+  const recommendations = useQuery({ queryKey: ["farmer-recommendations", userId, query], queryFn: async () => (await apiClient.get<{ farmers: Recommendation[] }>("/farmer-connect/recommendations", { params: { q: query } })).data.farmers });
   const items = (recommendations.data || []).filter((farmer) => filter === "Nearby" ? farmer.distance_band === "Within 25 km" : filter === "Same Crop" ? farmer.same_crop : filter === "Experienced" ? Number(farmer.experience) > 0 : true);
   return <View style={styles.container}>
     <Text style={styles.title}>Discover Farmers</Text>
-    <View style={styles.search}><Search size={19} color={palette.muted} /><TextInput style={styles.input} value={search} onChangeText={setSearch} placeholder="Search by name, crop or location" placeholderTextColor={palette.muted} /></View>
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>{filters.map((item) => <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: filter === item }} onPress={() => setFilter(item)} style={[styles.filter, filter === item && styles.active]}><Text style={[styles.filterText, filter === item && styles.activeText]}>{item}</Text></Pressable>)}</ScrollView>
+    <View style={styles.search}><Search size={19} color={palette.muted} /><TextInput style={styles.input} value={search} onChangeText={setSearch} maxLength={100} placeholder="Search by name, crop or location" placeholderTextColor={palette.muted} /></View>
+    <ScrollView horizontal accessibilityRole="radiogroup" keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>{filters.map((item) => <Pressable key={item} accessibilityRole="radio" aria-checked={filter === item} onPress={() => setFilter(item)} style={[styles.filter, filter === item && styles.active]}><Text style={[styles.filterText, filter === item && styles.activeText]}>{item}</Text></Pressable>)}</ScrollView>
     <Text style={styles.section}>Suggested Farmers</Text>
-    {recommendations.isPending ? <Text style={styles.note}>Finding farmers…</Text> : recommendations.isError ? <View><Text accessibilityRole="alert" style={styles.note}>Could not load suggestions. {recommendations.error.message}</Text><AppButton title="Retry" variant="secondary" onPress={() => recommendations.refetch()} /></View> : items.length === 0 ? <Text style={styles.note}>No farmers found for this filter.</Text> : items.map((farmer) => <View key={farmer.id} style={styles.card}>
+    {recommendations.isRefetchError && <RefreshNote>Could not refresh suggestions.</RefreshNote>}
+    {recommendations.isPending ? <Text style={styles.note}>Finding farmers…</Text> : recommendations.isLoadingError ? <View><Text accessibilityRole="alert" style={styles.note}>Could not load suggestions. {recommendations.error.message}</Text><AppButton title="Retry" variant="secondary" onPress={() => recommendations.refetch()} /></View> : items.length === 0 ? <Text style={styles.note}>No farmers found for this filter.</Text> : items.map((farmer) => <View key={farmer.id} style={styles.card}>
       <View style={styles.row}><View style={styles.avatar}><UserRound size={23} color={palette.primary} /></View><View style={styles.details}>
         <Text style={styles.name}>{farmer.name}</Text>
         <Text style={styles.meta}>{[farmer.location, farmer.distance_band].filter(Boolean).join(" · ") || "Location unavailable"}</Text>
@@ -66,7 +72,7 @@ function ConnectionButton({ farmer, userId, onMessage, opening }: {
     <>
       {status === "connected" && <Text style={styles.info}>Connected</Text>}
       <Pressable accessibilityRole="button" accessibilityLabel={`${label} · ${farmer.name}`}
-        accessibilityState={{ busy }} disabled={busy || status === "requested"} style={styles.button}
+        aria-busy={busy} aria-disabled={busy || status === "requested"} disabled={busy || status === "requested"} style={styles.button}
         onPress={() => status === "connected" ? onMessage(farmer.id) : connect.mutate()}>
         <UserRoundPlus size={17} color={palette.primary} />
         <Text style={styles.buttonText}>{label}</Text>

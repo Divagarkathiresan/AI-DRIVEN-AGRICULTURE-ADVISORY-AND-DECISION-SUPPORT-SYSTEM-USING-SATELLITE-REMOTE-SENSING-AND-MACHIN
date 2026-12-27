@@ -2,12 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bell, ChevronDown, ChevronLeft, ChevronRight, Leaf, MapPin, X } from "lucide-react-native";
-import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Animated, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, G, Line, Path, Polyline, Rect, Text as SvgText } from "react-native-svg";
 
 import { AppScreen } from "@/components/screen";
 import { Illustration } from "@/components/illustrations";
-import { AnimatedCard, AppButton, Card, FieldInput, SectionHeader } from "@/components/ui";
+import { AnimatedCard, AppButton, Card, FieldInput, RefreshNote, SectionHeader } from "@/components/ui";
 import {
   calculateCarbonCredit,
   carbonPractices,
@@ -20,6 +20,7 @@ import { useFarmerFarms, useFarmReport, useFarmReports } from "@/hooks/use-farme
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 import { formatCropName, getCropLifecycle, getExpectedStageForDay, getHarvestStatus } from "@/constants/cropLifecycle";
+import { formatFarmArea } from "@/utils/farmInputs";
 import { cropDayOnDate, formatCalendarDate, indiaDateString, validateReportRange } from "@/utils/farmDates";
 import type { AreaUnit, IrrigationReport } from "@/types/domain";
 
@@ -50,7 +51,8 @@ export function FarmDetailsScreen() {
   const dailyReports = useFarmReports(farm ? farmId : undefined);
   const [marketDialogVisible, setMarketDialogVisible] = useState(false);
   const [carbonDialogVisible, setCarbonDialogVisible] = useState(false);
-  const [dismissedHarvestId, setDismissedHarvestId] = useState<string | null>(null);
+  const [shownHarvestId, setShownHarvestId] = useState<string | null>(null);
+  const accessToken = useAppStore((state) => state.auth.accessToken);
   const addHarvestNotification = useAppStore((state) => state.addHarvestNotification);
   const unreadNotifications = useAppStore((state) => state.notifications.filter((notification) => !notification.read).length);
   const farmCrop = farm?.crop_name;
@@ -66,13 +68,18 @@ export function FarmDetailsScreen() {
 
   useEffect(() => {
     if (!farmId || !harvestId || harvestDay === undefined) return;
-    addHarvestNotification({
-      id: harvestId,
-      farmId,
-      title: "Time to harvest",
-      message: `${cropLabel} has reached its harvest window on day ${harvestDay}.`,
-    });
-  }, [addHarvestNotification, cropLabel, farmId, harvestDay, harvestId]);
+    const show = setTimeout(() => {
+      if (useAppStore.getState().auth.accessToken !== accessToken) return;
+      const isNew = addHarvestNotification({
+        id: harvestId,
+        farmId,
+        title: "Time to harvest",
+        message: `${cropLabel} has reached its harvest window on day ${harvestDay}.`,
+      });
+      if (isNew) setShownHarvestId(harvestId);
+    }, 0);
+    return () => clearTimeout(show);
+  }, [accessToken, addHarvestNotification, cropLabel, farmId, harvestDay, harvestId]);
 
   const goBack = () => {
     if (backToFarmsParam === "true") {
@@ -88,7 +95,7 @@ export function FarmDetailsScreen() {
 
   if (farmId && farms.isPending) return <AppScreen><DetailsSkeleton /></AppScreen>;
 
-  if (farmId && farms.isError) {
+  if (farmId && farms.isLoadingError) {
     return (
       <AppScreen>
         <Card style={styles.centerCard}>
@@ -126,10 +133,11 @@ export function FarmDetailsScreen() {
       </View>
       
 
+      {farms.isRefetchError && <RefreshNote>Could not refresh farm details.</RefreshNote>}
       <AnimatedCard>
         <Card style={styles.card}>
           <SectionHeader title="Farm Details" />
-          <InfoRow label="Farm Area" value={formatNumber(farm.area?.value)} />
+          <InfoRow label="Farm Area" value={formatFarmArea(farm.area?.value)} />
           <InfoRow label="Farm Unit" value={farm.area?.unit || placeholder} />
           <InfoRow label="Crop Name" value={farmCrop || placeholder} />
           <InfoRow label="Location" value={formatLocation(farm.location)} icon={<MapPin size={16} color={palette.primary} />} />
@@ -152,6 +160,8 @@ export function FarmDetailsScreen() {
 
       {isLoading ? (
         <Text style={styles.dailyMuted}>Loading today’s irrigation report…</Text>
+      ) : error && data ? (
+        <RefreshNote>Could not refresh today’s report.</RefreshNote>
       ) : error ? (
         <Card style={styles.centerCard}>
           <Text style={styles.errorTitle}>Unable to load today’s report</Text>
@@ -173,6 +183,7 @@ export function FarmDetailsScreen() {
           reports={displayedReports}
           isLoading={dailyReports.isLoading && displayedReports.length === 0}
           error={dailyReports.error}
+          hasReportList={dailyReports.data !== undefined}
           initialFilter={reportFilterParam}
           onRetry={() => dailyReports.refetch()}
         />
@@ -191,11 +202,11 @@ export function FarmDetailsScreen() {
       )}
       {harvestStatus && harvestId && (
         <HarvestCelebrationDialog
-          visible={dismissedHarvestId !== harvestId}
+          visible={shownHarvestId === harvestId}
           crop={cropLabel}
           daysSincePlanting={harvestStatus.cropDay}
           harvestRange={`${harvestStatus.stage.start}–${harvestStatus.stage.end} days`}
-          onClose={() => setDismissedHarvestId(harvestId)}
+          onClose={() => setShownHarvestId(null)}
         />
       )}
     </AppScreen>
@@ -324,15 +335,15 @@ function CarbonCreditDialog({ farmId, crop, farmArea, areaUnit, irrigationType, 
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={() => { if (!pending.current) onClose(); }}>
-      <View style={styles.modalOverlay}>
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.modalOverlay}>
         <View style={styles.carbonDialog}>
-          <Pressable style={styles.dialogCloseButton} disabled={mutation.isPending} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close carbon credit dialog">
+          <Pressable style={styles.dialogCloseButton} aria-disabled={mutation.isPending} disabled={mutation.isPending} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close carbon credit dialog">
             <X size={20} color={palette.text} />
           </Pressable>
           <View style={styles.carbonDialogHeader}>
             <View style={styles.carbonIconWrap}><Leaf size={23} color={palette.primary} /></View>
             <Text style={styles.dialogTitle}>Carbon Credit Score</Text>
-            <Text style={styles.dialogSubtitle}>{crop} · {formatNumber(farmArea)} {areaUnit}</Text>
+            <Text style={styles.dialogSubtitle}>{crop} · {formatFarmArea(farmArea)} {areaUnit}</Text>
           </View>
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.carbonForm}>
             {(Object.keys(carbonPractices) as (keyof CarbonPracticeInputs)[]).map((field) => (
@@ -340,9 +351,9 @@ function CarbonCreditDialog({ farmId, crop, farmArea, areaUnit, irrigationType, 
                 <Text style={styles.dialogLabel}>{practiceLabels[field]}</Text>
                 <View style={styles.practiceChoices}>
                   {carbonPractices[field].map((option) => (
-                    <Pressable key={option} accessibilityRole="radio" accessibilityState={{ checked: practices[field] === option }}
+                    <Pressable key={option} accessibilityRole="radio" aria-checked={practices[field] === option}
                       style={[styles.practiceChoice, practices[field] === option && styles.activeFilterOption]}
-                      disabled={mutation.isPending} onPress={() => { mutation.reset(); setPractices((previous) => ({ ...previous, [field]: option })); }}>
+                      aria-disabled={mutation.isPending} disabled={mutation.isPending} onPress={() => { mutation.reset(); setPractices((previous) => ({ ...previous, [field]: option })); }}>
                       <Text style={[styles.dialogLabel, practices[field] === option && styles.activeFilterOptionText]}>{option}</Text>
                     </Pressable>
                   ))}
@@ -362,7 +373,7 @@ function CarbonCreditDialog({ farmId, crop, farmArea, areaUnit, irrigationType, 
             {mutation.data && <CarbonCreditResultView result={mutation.data} />}
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -409,7 +420,7 @@ function MarketValueDialog({ crop, onClose }: { crop?: string; onClose: () => vo
     <Modal visible transparent animationType="fade" onRequestClose={() => { if (!pending.current) onClose(); }}>
       <View style={styles.modalOverlay}>
         <View style={styles.marketDialog}>
-          <Pressable style={styles.dialogCloseButton} disabled={mutation.isPending} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close market value dialog">
+          <Pressable style={styles.dialogCloseButton} aria-disabled={mutation.isPending} disabled={mutation.isPending} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close market value dialog">
             <X size={20} color={palette.text} />
           </Pressable>
           <Text style={styles.dialogTitle}>Predict Market Value</Text>
@@ -458,6 +469,7 @@ function DailyReportsSection({
   reports,
   isLoading,
   error,
+  hasReportList,
   initialFilter,
   onRetry,
 }: {
@@ -467,6 +479,7 @@ function DailyReportsSection({
   reports: IrrigationReport[];
   isLoading: boolean;
   error: Error | null;
+  hasReportList: boolean;
   initialFilter?: string;
   onRetry: () => void;
 }) {
@@ -487,9 +500,13 @@ function DailyReportsSection({
           queryClient.setQueryData(["farm-irrigation", userId, farmId, item.date], item.report);
         }
       }
-      void queryClient.invalidateQueries({ queryKey: ["farm-irrigation-reports", userId, farmId] });
     },
-    onSettled: () => { rangePending.current = false; },
+    onSettled: async () => {
+      if (useAppStore.getState().auth.userId === userId) {
+        await queryClient.invalidateQueries({ queryKey: ["farm-irrigation-reports", userId, farmId] });
+      }
+      rangePending.current = false;
+    },
   });
   const generateRange = () => {
     if (rangePending.current) return;
@@ -575,17 +592,17 @@ function DailyReportsSection({
             <Text style={styles.lifecycleEyebrow}>Crop Lifecycle</Text>
             <Text style={styles.lifecycleTitle}>{cropLabel}</Text>
           </View>
-          <Pressable style={styles.filterButton} onPress={() => setFilterOpen((value) => !value)} accessibilityRole="button" accessibilityLabel="Select report filter">
+          <Pressable style={styles.filterButton} onPress={() => setFilterOpen((value) => !value)} accessibilityRole="button" accessibilityLabel="Select report filter" aria-expanded={filterOpen}>
             <Text style={styles.filterButtonText} numberOfLines={1}>{selectedOption.label}</Text>
             <ChevronDown size={18} color={palette.primary} />
           </Pressable>
         </View>
         {filterOpen ? (
-          <View style={styles.filterMenu}>
+          <View style={styles.filterMenu} accessibilityRole="radiogroup">
             {filterOptions.map((option) => {
               const active = option.value === selectedFilter;
               return (
-                <Pressable key={option.value} style={[styles.filterOption, active && styles.activeFilterOption]} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => selectFilter(option.value)}>
+                <Pressable key={option.value} style={[styles.filterOption, active && styles.activeFilterOption]} accessibilityRole="radio" aria-checked={active} onPress={() => selectFilter(option.value)}>
                   <Text style={[styles.filterOptionText, active && styles.activeFilterOptionText]}>{option.label}</Text>
                 </Pressable>
               );
@@ -594,12 +611,13 @@ function DailyReportsSection({
         ) : null}
       </View>
 
+      {error && (hasReportList || combinedReports.length > 0) && <RefreshNote>Could not refresh irrigation reports.</RefreshNote>}
       {isLoading ? (
         <View style={styles.dailyLoading}>
           <View style={styles.dailySkeleton} />
           <Text style={styles.dailyMuted}>Loading daily reports...</Text>
         </View>
-      ) : error ? (
+      ) : error && !hasReportList && combinedReports.length === 0 ? (
         <View style={styles.dailyError}>
           <Text style={styles.errorTitle}>Unable to load irrigation reports.</Text>
           <Text style={styles.errorText}>Please try again.</Text>

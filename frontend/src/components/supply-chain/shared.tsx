@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
-import { AppButton, Card, SectionHeader } from "@/components/ui";
+import { AppButton, Card, RefreshNote, SectionHeader } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { changeOrderStatus, getOrders, type OrderStatus } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
@@ -27,20 +27,20 @@ export function ChoiceRow<T extends string>({ value, options, onChange }: {
   onChange: (value: T) => void;
 }) {
   return (
-    <View style={supplyStyles.row}>
+    <View style={supplyStyles.row} accessibilityRole="radiogroup">
       {options.map((option) => (
-        <AppButton key={option.value} title={option.label} variant={value === option.value ? "primary" : "secondary"}
+        <AppButton key={option.value} title={option.label} variant={value === option.value ? "primary" : "secondary"} checked={value === option.value}
           onPress={() => onChange(option.value)} />
       ))}
     </View>
   );
 }
 
-export function LoadState({ loading, error, retry, children }: {
-  loading: boolean; error: Error | null; retry: () => void; children: ReactNode;
+export function LoadState({ loading, hasData, error, retry, children }: {
+  loading: boolean; hasData: boolean; error: Error | null; retry: () => void; children: ReactNode;
 }) {
-  if (loading) return <ActivityIndicator color={palette.primary} accessibilityLabel="Loading" />;
-  if (error) {
+  if (loading && !hasData) return <ActivityIndicator color={palette.primary} accessibilityLabel="Loading" />;
+  if (error && !hasData) {
     return (
       <Card style={supplyStyles.card}>
         <Text accessibilityRole="alert" style={supplyStyles.error}>{error.message}</Text>
@@ -48,7 +48,7 @@ export function LoadState({ loading, error, retry, children }: {
       </Card>
     );
   }
-  return <>{children}</>;
+  return <>{error && <RefreshNote>Could not refresh. Showing the last loaded data.</RefreshNote>}{children}</>;
 }
 
 export function PageControls({ page, more, setPage }: { page: number; more?: boolean; setPage: (page: number) => void }) {
@@ -94,7 +94,7 @@ export function OrderList({ farmer, history }: { farmer: boolean; history: boole
   return (
     <>
       <SectionHeader title={history ? (farmer ? "Sales and order history" : "Purchase history") : (farmer ? "Incoming orders" : "Track orders")} />
-      <LoadState loading={orders.isPending} error={orders.error} retry={() => orders.refetch()}>
+      <LoadState loading={orders.isPending} hasData={orders.data !== undefined} error={orders.error} retry={() => orders.refetch()}>
         <AppButton title="Refresh orders" variant="secondary" loading={orders.isFetching} onPress={() => orders.refetch()} />
         {orders.data?.items.length === 0 && <Text style={supplyStyles.info}>{history ? "No finished orders yet." : "No active orders."}</Text>}
         {orders.data?.items.map((order) => {

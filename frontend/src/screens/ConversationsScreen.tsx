@@ -1,24 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import { AppState, Image, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewStyle } from "react-native";
+import { AppState, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewStyle } from "react-native";
 import { useIsFocused } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Location from "expo-location";
-import { Check, ImagePlus, MapPin, MessageCircle, Plus, Send, Users, X } from "lucide-react-native";
+import { ArrowLeft, Check, ImagePlus, MapPin, MessageCircle, Plus, Send, Users, X } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
 import { DiscoverFarmers } from "@/components/discover-farmers";
-import { AppButton } from "@/components/ui";
+import { AppButton, RefreshNote } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { formatTime } from "@/components/supply-chain/logic";
 import {
   createDirectConversation, createGroupConversation, fetchChatFarmers, fetchChatMessages, fetchConversations, leaveGroupConversation, sendChatMessage,
   type ChatConversation, type ChatFarmer, type ChatMessagePage, type ChatMessagePayload,
 } from "@/services/api/chat";
-import { backendImageUrl } from "@/services/api/client";
+import { ApiError, backendImageUrl } from "@/services/api/client";
 import { confirmAction } from "@/utils/confirm";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
-import { chatLocationUrl, mergeChatMessages } from "@/utils/chatMessages";
+import { chatLocationUrl, mergeChatMessages, refreshChatPage } from "@/utils/chatMessages";
 import { pickPhotos } from "@/utils/photo";
 import { newSubmissionId } from "@/utils/submissionId";
 
@@ -38,14 +38,18 @@ type FailedMessage = { payload: ChatMessagePayload; error: string };
 export function ConversationsScreen() {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const userId = useAppStore((state) => state.auth.userId);
+  const { userId, accessToken } = useAppStore((state) => state.auth);
   const focused = useIsFocused();
   const [foreground, setForeground] = useState(() => (AppState.currentState ?? "active") === "active");
   const active = focused && foreground;
   const [selected, setSelected] = useState<ChatConversation | null>(null);
   const [showDiscover, setShowDiscover] = useState(false);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [failures, setFailures] = useState<Partial<Record<string, FailedMessage>>>({});
+  const selectedId = selected?.id ?? "";
+  const draft = useAppStore((state) => state.chatDrafts[selectedId] ?? "");
+  const failedText = useAppStore((state) => state.failedChatTexts[selectedId]);
+  const setChatDraft = useAppStore((state) => state.setChatDraft);
+  const setFailedChatText = useAppStore((state) => state.setFailedChatText);
+  const [failedAttachments, setFailedAttachments] = useState<Partial<Record<string, FailedMessage>>>({});
   const [preparing, setPreparing] = useState(false);
   const sendLocked = useRef(false);
   const [showNew, setShowNew] = useState(false);
@@ -93,13 +97,14 @@ export function ConversationsScreen() {
       return confirmed;
     },
     onSuccess: (left, conversation) => {
-      if (!left) return;
+      if (!left || useAppStore.getState().auth.accessToken !== accessToken) return;
       queryClient.setQueryData<ChatConversation[]>(conversationKey(userId), (current) =>
         current?.filter((item) => item.id !== conversation.id));
       queryClient.removeQueries({ queryKey: messagesKey(userId, conversation.id), exact: true });
       setSelected(null);
-      setDrafts((current) => ({ ...current, [conversation.id]: "" }));
-      setFailures((current) => ({ ...current, [conversation.id]: undefined }));
+      setChatDraft(conversation.id, "");
+      setFailedChatText(conversation.id);
+      setFailedAttachments((current) => ({ ...current, [conversation.id]: undefined }));
       void queryClient.invalidateQueries({ queryKey: conversationKey(userId) });
       void queryClient.invalidateQueries({ queryKey: ["chat-unread", userId] });
     },
@@ -107,20 +112,30 @@ export function ConversationsScreen() {
   });
   const send = useMutation({
     mutationFn: ({ conversationId, payload }: SendAttempt) => sendChatMessage(conversationId, payload),
-    onSuccess: (message, { conversationId, payload }) => {
-      if (useAppStore.getState().auth.userId !== userId) return;
-      setFailures((current) => ({ ...current, [conversationId]: undefined }));
+    onSuccess: (_, { conversationId, payload }) => {
+      const state = useAppStore.getState();
+      if (state.auth.accessToken !== accessToken) return;
       if (payload.text) {
-        setDrafts((current) => current[conversationId]?.trim() === payload.text ? { ...current, [conversationId]: "" } : current);
+        setFailedChatText(conversationId);
+        if (state.chatDrafts[conversationId]?.trim() === payload.text) setChatDraft(conversationId, "");
+      } else {
+        setFailedAttachments((current) => ({ ...current, [conversationId]: undefined }));
       }
-      const queryKey = messagesKey(userId, conversationId);
-      queryClient.setQueryData<ChatMessagePage>(queryKey, (current) =>
-        current && { ...current, messages: mergeChatMessages(current.messages, [message]) });
-      void queryClient.invalidateQueries({ queryKey });
+      void queryClient.invalidateQueries({ queryKey: messagesKey(userId, conversationId) });
       void queryClient.invalidateQueries({ queryKey: conversationKey(userId) });
     },
     onError: (error, { conversationId, payload }) => {
-      setFailures((current) => ({ ...current, [conversationId]: { payload, error: error.message } }));
+      if (useAppStore.getState().auth.accessToken !== accessToken) return;
+      if (payload.text) {
+        setFailedChatText(conversationId, { payload: { text: payload.text, client_id: payload.client_id }, error: error.message });
+        return;
+      }
+      const timedOut = payload.media && error instanceof ApiError && error.timedOut;
+      if (timedOut) void queryClient.invalidateQueries({ queryKey: messagesKey(userId, conversationId) });
+      setFailedAttachments((current) => ({
+        ...current,
+        [conversationId]: { payload, error: timedOut ? "The upload timed out. Check the refreshed conversation before retrying." : error.message },
+      }));
     },
     onSettled: () => {
       sendLocked.current = false;
@@ -141,7 +156,7 @@ export function ConversationsScreen() {
     setPreparing(true);
     try {
       const content = await prepare();
-      if (content && useAppStore.getState().auth.userId === userId) {
+      if (content && useAppStore.getState().auth.accessToken === accessToken) {
         send.mutate({ conversationId, payload: { ...content, client_id: newSubmissionId("chat") } });
         return;
       }
@@ -167,15 +182,14 @@ export function ConversationsScreen() {
 
   if (selected) {
     const id = selected.id;
-    const draft = drafts[id] ?? "";
-    const failed = failures[id];
+    const failed = failedText ?? failedAttachments[id];
     const busy = send.isPending || preparing || leave.isPending;
     const sendDisabled = busy || !!failed || !draft.trim();
     return (
-      <AppScreen scroll={false}>
+      <AppScreen scroll={false} avoidKeyboard showBack={false}>
         <View style={styles.chatHeader}>
-          <Pressable onPress={() => setSelected(null)} disabled={leave.isPending} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Back to conversations">
-            <X size={21} color={palette.text} />
+          <Pressable onPress={() => setSelected(null)} aria-disabled={leave.isPending} disabled={leave.isPending} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Back to conversations">
+            <ArrowLeft size={21} color={palette.text} />
           </Pressable>
           <ConversationAvatar conversation={selected} />
           <View style={styles.headerTitle}>
@@ -191,22 +205,25 @@ export function ConversationsScreen() {
             <Text accessibilityRole="alert" style={styles.issue}>Message could not be sent. {failed.error}</Text>
             <View style={styles.failureActions}>
               <AppButton title="Retry message" variant="secondary" loading={busy} onPress={() => sendMessage(id, failed.payload)} />
-              <AppButton title="Dismiss" variant="ghost" disabled={busy} onPress={() => setFailures((current) => ({ ...current, [id]: undefined }))} />
+              <AppButton title="Dismiss" variant="ghost" disabled={busy} onPress={() => {
+                if (failedText) setFailedChatText(id);
+                else setFailedAttachments((current) => ({ ...current, [id]: undefined }));
+              }} />
             </View>
           </View>
         )}
         <View style={styles.composer}>
-          <Pressable style={styles.attach} onPress={() => openPicker(id)} disabled={busy || !!failed} accessibilityRole="button" accessibilityLabel="Share photo">
+          <Pressable style={styles.attach} onPress={() => openPicker(id)} aria-disabled={busy || !!failed} disabled={busy || !!failed} accessibilityRole="button" accessibilityLabel="Share photo">
             <ImagePlus size={21} color={palette.primary} />
           </Pressable>
-          <Pressable style={styles.attach} onPress={() => shareLocation(id)} disabled={busy || !!failed} accessibilityRole="button" accessibilityLabel="Share current location">
+          <Pressable style={styles.attach} onPress={() => shareLocation(id)} aria-disabled={busy || !!failed} disabled={busy || !!failed} accessibilityRole="button" accessibilityLabel="Share current location">
             <MapPin size={21} color={palette.primary} />
           </Pressable>
-          <TextInput style={styles.messageInput} value={draft} onChangeText={(text) => setDrafts((current) => ({ ...current, [id]: text }))}
+          <TextInput style={styles.messageInput} value={draft} onChangeText={(text) => setChatDraft(id, text)}
             accessibilityLabel="Message" placeholder="Message" multiline maxLength={4000} />
           <Pressable style={[styles.send, sendDisabled && styles.disabled]} disabled={sendDisabled}
             onPress={() => sendMessage(id, { text: draft.trim(), client_id: newSubmissionId("chat") })}
-            accessibilityRole="button" accessibilityLabel="Send message" accessibilityState={{ disabled: sendDisabled, busy }}>
+            accessibilityRole="button" accessibilityLabel="Send message" aria-disabled={sendDisabled} aria-busy={busy}>
             <Send size={19} color="#fff" />
           </Pressable>
         </View>
@@ -230,7 +247,8 @@ export function ConversationsScreen() {
         </Pressable>
       </View>
       <AppButton title="Discover farmers" variant="secondary" onPress={() => setShowDiscover(true)} />
-      {conversations.isPending ? <Text style={styles.empty}>Loading conversations…</Text> : conversations.isError ? (
+      {conversations.isRefetchError && <RefreshNote>Could not refresh conversations.</RefreshNote>}
+      {conversations.isPending ? <Text style={styles.empty}>Loading conversations…</Text> : conversations.isLoadingError ? (
         <View>
           <Text accessibilityRole="alert" style={styles.issue}>Unable to load conversations. {conversations.error.message}</Text>
           <AppButton title="Retry" variant="secondary" onPress={() => conversations.refetch()} />
@@ -261,7 +279,7 @@ export function ConversationsScreen() {
       )}
       <NewConversationModal visible={showNew} groupMode={groupMode} setGroupMode={(value) => { setGroupMode(value); setSelectedFarmerIds([]); }}
         groupName={groupName} setGroupName={setGroupName} farmers={farmers.data ?? []} loading={farmers.isPending}
-        error={farmers.error?.message} onRetry={() => farmers.refetch()} selectedIds={selectedFarmerIds}
+        error={farmers.isLoadingError ? farmers.error.message : undefined} refreshError={farmers.isRefetchError} onRetry={() => farmers.refetch()} selectedIds={selectedFarmerIds}
         onToggle={(id) => setSelectedFarmerIds((current) => current.includes(id) ? current.filter((value) => value !== id) : groupMode ? [...current, id] : [id])}
         onClose={() => { setShowNew(false); setSelectedFarmerIds([]); createConversation.reset(); }}
         onCreate={() => createConversation.mutate()} busy={createConversation.isPending} createError={createConversation.error?.message} />
@@ -287,13 +305,14 @@ function ConversationMessages({ conversation, active, userId }: { conversation: 
     void queryClient.invalidateQueries({ queryKey: conversationKey(userId) });
     void queryClient.invalidateQueries({ queryKey: ["chat-unread", userId] });
   };
+  const accessToken = useAppStore((state) => state.auth.accessToken);
   const earlier = useMutation({
     mutationFn: async (before: string) => {
       await queryClient.cancelQueries({ queryKey, exact: true });
       return fetchChatMessages(conversation.id, before);
     },
     onSuccess: (page) => {
-      if (useAppStore.getState().auth.userId !== userId) return;
+      if (useAppStore.getState().auth.accessToken !== accessToken) return;
       if (page.messages.length) {
         scroll.current.beforePrepend = { height: scroll.current.height, offset: scroll.current.offset };
       }
@@ -308,13 +327,10 @@ function ConversationMessages({ conversation, active, userId }: { conversation: 
       const page = await fetchChatMessages(conversation.id, undefined, signal);
       const current = queryClient.getQueryData<ChatMessagePage>(queryKey);
       refreshUnread();
-      return current ? {
-        messages: mergeChatMessages(current.messages, page.messages),
-        has_more: current.messages.length ? current.has_more : page.has_more,
-      } : page;
+      return refreshChatPage(current, page);
     },
     enabled: active && !earlier.isPending,
-    refetchInterval: 5000,
+    refetchInterval: 5000, refetchOnMount: "always",
   });
 
   const openLocation = async (latitude: number, longitude: number) => {
@@ -336,6 +352,7 @@ function ConversationMessages({ conversation, active, userId }: { conversation: 
       style={[styles.thread, Platform.OS === "web" && disableBrowserScrollAnchoring]}
       contentContainerStyle={styles.messages}
       showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
       scrollEventThrottle={16}
       onScroll={({ nativeEvent }) => {
         const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
@@ -355,13 +372,14 @@ function ConversationMessages({ conversation, active, userId }: { conversation: 
       }}
     >
       {messages.isPending && <Text style={styles.empty}>Loading messages…</Text>}
-      {messages.isError && (
+      {messages.isRefetchError && <RefreshNote>Could not refresh messages.</RefreshNote>}
+      {messages.isLoadingError && (
         <View>
           <Text accessibilityRole="alert" style={styles.issue}>Unable to load messages. {messages.error.message}</Text>
           <AppButton title="Retry" variant="secondary" disabled={earlier.isPending} onPress={() => messages.refetch()} />
         </View>
       )}
-      {messages.isSuccess && !firstMessage && (
+      {messages.data && !firstMessage && (
         <View style={styles.welcome}>
           <MessageCircle size={34} color={palette.primary} />
           <Text style={styles.welcomeTitle}>Start the conversation</Text>
@@ -417,32 +435,33 @@ type NewConversationProps = {
   busy: boolean;
   loading: boolean;
   error?: string;
+  refreshError: boolean;
   onRetry: () => void;
   createError?: string;
 };
 
 function NewConversationModal({
   visible, groupMode, setGroupMode, groupName, setGroupName, farmers, selectedIds, onToggle, onClose, onCreate, busy, loading, error,
-  onRetry, createError,
+  refreshError, onRetry, createError,
 }: NewConversationProps) {
   const valid = groupMode ? groupName.trim().length >= 2 && selectedIds.length > 0 && selectedIds.length <= 99 : selectedIds.length === 1;
   const close = () => { if (!busy) onClose(); };
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
-      <View style={styles.modalShade}>
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.modalShade}>
         <View style={styles.modal}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>{groupMode ? "New farmer group" : "New private chat"}</Text>
-            <Pressable style={styles.modalClose} onPress={close} disabled={busy} accessibilityRole="button" accessibilityLabel="Close new conversation">
+            <Pressable style={styles.modalClose} onPress={close} aria-disabled={busy} disabled={busy} accessibilityRole="button" accessibilityLabel="Close new conversation">
               <X size={22} color={palette.text} />
             </Pressable>
           </View>
-          <View style={styles.mode}>
-            <Pressable accessibilityRole="button" accessibilityState={{ selected: !groupMode }} disabled={busy}
+          <View style={styles.mode} accessibilityRole="radiogroup">
+            <Pressable accessibilityRole="radio" aria-checked={!groupMode} aria-disabled={busy} disabled={busy}
               onPress={() => setGroupMode(false)} style={[styles.modeTab, !groupMode && styles.modeActive]}>
               <Text style={[styles.modeText, !groupMode && styles.modeTextActive]}>Private</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" accessibilityState={{ selected: groupMode }} disabled={busy}
+            <Pressable accessibilityRole="radio" aria-checked={groupMode} aria-disabled={busy} disabled={busy}
               onPress={() => setGroupMode(true)} style={[styles.modeTab, groupMode && styles.modeActive]}>
               <Text style={[styles.modeText, groupMode && styles.modeTextActive]}>Group</Text>
             </Pressable>
@@ -450,17 +469,18 @@ function NewConversationModal({
           {groupMode && <TextInput value={groupName} onChangeText={setGroupName} accessibilityLabel="Group name"
             placeholder="Group name" style={styles.groupInput} editable={!busy} maxLength={80} />}
           <Text style={styles.pickTitle}>{groupMode ? "Add farmers" : "Choose a farmer"}</Text>
+          {refreshError && <RefreshNote>Could not refresh farmers.</RefreshNote>}
           {loading ? <Text style={styles.empty}>Loading farmers…</Text> : error ? (
             <View>
               <Text accessibilityRole="alert" style={styles.issue}>Unable to load farmers. {error}</Text>
               <AppButton title="Retry" variant="secondary" onPress={onRetry} />
             </View>
           ) : farmers.length === 0 ? <Text style={styles.empty}>No other farmers are available.</Text> : (
-            <ScrollView style={styles.farmerList}>
+            <ScrollView style={styles.farmerList} keyboardShouldPersistTaps="handled">
               {farmers.map((farmer) => {
                 const checked = selectedIds.includes(farmer.id);
                 return (
-                  <Pressable key={farmer.id} style={styles.farmer} accessibilityRole="checkbox" accessibilityState={{ checked }} disabled={busy}
+                  <Pressable key={farmer.id} style={styles.farmer} accessibilityRole="checkbox" aria-checked={checked} aria-disabled={busy} disabled={busy}
                     onPress={() => onToggle(farmer.id)}>
                     <View style={styles.smallAvatar}><Text style={styles.smallAvatarText}>{initials(farmer.name)}</Text></View>
                     <View style={{ flex: 1 }}><Text style={styles.farmerName}>{farmer.name}</Text></View>
@@ -473,7 +493,7 @@ function NewConversationModal({
           {createError && <Text accessibilityRole="alert" style={styles.issue}>{createError}</Text>}
           <AppButton title={groupMode ? "Create group" : "Start chat"} onPress={onCreate} loading={busy} disabled={!valid || loading || !!error} />
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

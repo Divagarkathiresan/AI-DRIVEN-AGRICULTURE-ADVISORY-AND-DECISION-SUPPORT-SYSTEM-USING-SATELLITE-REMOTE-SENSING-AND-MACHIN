@@ -5,13 +5,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Bell, CalendarDays, Check, ChevronDown, Clock3, MapPin, Package, Search, Tractor } from "lucide-react-native";
 
 import { AppScreen } from "@/components/screen";
-import { AppButton, Card, FieldInput, SectionHeader } from "@/components/ui";
+import { AppButton, Card, FieldInput, RefreshNote, SectionHeader } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import {
   ChoiceRow, LoadState, OrderList, PageControls, notificationsKey, supplyQuery, supplyStyles,
 } from "@/components/supply-chain/shared";
 import {
-  equipmentActions, equipmentDateTime, formatDate, formatPrice, formatQuantity, formatTime, localDateValue, parseAmount, priceSuggestionKey, validateEquipmentWindow,
+  equipmentActions, equipmentDateTime, formatDate, formatPrice, formatQuantity, formatTime, isListingVersionConflict, listingUnitOptions, localDateValue, parseAmount, priceSuggestionKey, validateEquipmentWindow,
 } from "@/components/supply-chain/logic";
 import {
   browseEquipmentListings, changeEquipmentStatus, createEquipmentListing, createListing, getEquipmentLentToMe, getEquipmentListings,
@@ -42,20 +42,6 @@ const qualityOptions = [
   { value: "Good", label: "Good" },
   { value: "Better", label: "Better" },
 ] as const;
-const sellingUnitOptions = [
-  { value: "gram", label: "Gram (g)" },
-  { value: "kilogram", label: "Kilogram (kg)" },
-  { value: "quintal", label: "Quintal (100 kg)" },
-  { value: "tonne", label: "Tonne (1,000 kg)" },
-] as const;
-const normalizeSellingUnit = (unit: string) => {
-  const value = unit.trim().toLowerCase();
-  if (["g", "gram", "grams"].includes(value)) return "gram";
-  if (["kg", "kgs", "kilogram", "kilograms"].includes(value)) return "kilogram";
-  if (["q", "quintal", "quintals"].includes(value)) return "quintal";
-  if (["t", "ton", "tons", "tonne", "tonnes"].includes(value)) return "tonne";
-  return unit;
-};
 const emptyListing = {
   crop_name: "", variety: "", description: "", quality: "", unit: "", location: "", quantity: 0, price: 0, available: true,
 };
@@ -149,7 +135,7 @@ export function SupplyChainScreen() {
   });
   const unread = notifications.data?.items.filter((notification) => !notification.read).length ?? 0;
   return (
-    <AppScreen withNav>
+    <AppScreen withNav avoidKeyboard>
       <View style={styles.topActions}>
         <Pressable style={styles.notificationButton} onPress={() => router.push("/notifications" as never)} accessibilityRole="button" accessibilityLabel="Open notifications">
           <Bell size={19} color={palette.text} />
@@ -238,7 +224,17 @@ function EquipmentLending() {
       setError("");
       toast.show("Equipment is available for lending.", "success");
     },
-    onError: (failure) => setError(failure.message),
+    onError: (failure) => {
+      if (failure instanceof ApiError && failure.timedOut) {
+        setPage(1);
+        setEquipmentFilter("all");
+        const message = "The upload timed out. Check the refreshed equipment list before trying again.";
+        setError(message);
+        toast.show(message, "error");
+      } else {
+        setError(failure.message);
+      }
+    },
     onSettled: () => queryClient.invalidateQueries({ queryKey: equipmentKey(userId) }),
   });
   const change = useEquipmentChange(userId);
@@ -320,7 +316,7 @@ function EquipmentLending() {
         <AppButton title="List equipment" loading={lend.isPending} disabled={picking} onPress={submit} />
       </Card>
       <SectionHeader title="Your equipment" caption="Manage equipment listings and loan requests." />
-      <LoadState loading={equipment.isPending} error={equipment.error} retry={() => equipment.refetch()}>
+      <LoadState loading={equipment.isPending} hasData={equipment.data !== undefined} error={equipment.error} retry={() => equipment.refetch()}>
         {!!ownedEquipment.length && <>
           <ChoiceRow value={equipmentFilter} options={equipmentFilterOptions} onChange={setEquipmentFilter} />
           <AppButton title="Delete all listings" variant="ghost" loading={removeAll.isPending || change.isPending} onPress={() => removeAll.mutate()} />
@@ -396,7 +392,7 @@ function EquipmentBrowse() {
       <AppButton title={showLentToMe ? "Hide my requests and loans" : "My requests and loans"} variant="secondary" onPress={() => setShowLentToMe((current) => !current)} />
       {showLentToMe && <>
         <SectionHeader title="My requests and loans" />
-        <LoadState loading={borrowedEquipment.isPending} error={borrowedEquipment.error} retry={() => borrowedEquipment.refetch()}>
+        <LoadState loading={borrowedEquipment.isPending} hasData={borrowedEquipment.data !== undefined} error={borrowedEquipment.error} retry={() => borrowedEquipment.refetch()}>
           {borrowedEquipment.data?.items.length === 0 && <Text style={supplyStyles.info}>{borrowedPage === 1 ? "You have no pending requests or active loans." : "No requests or loans on this page."}</Text>}
           {borrowedEquipment.data?.items.map((item) => (
             <Card key={item.id} style={[supplyStyles.card, styles.equipmentCard, item.status === "lent" && styles.lentEquipmentCard, item.status === "available" && styles.availableEquipmentCard]}>
@@ -428,7 +424,7 @@ function EquipmentBrowse() {
           <AppButton title="Clear" variant="ghost" onPress={() => { const empty = { equipment_type: "", location: "" }; setDraft(empty); setFilters(empty); setAvailablePage(1); }} />
         </View>
       </Card>
-      <LoadState loading={equipment.isPending} error={equipment.error} retry={() => equipment.refetch()}>
+      <LoadState loading={equipment.isPending} hasData={equipment.data !== undefined} error={equipment.error} retry={() => equipment.refetch()}>
         {equipment.data?.items.length === 0 && <Text style={supplyStyles.info}>No equipment is available for these filters.</Text>}
         {equipment.data?.items.map((item) => (
           <Pressable key={item.id} style={({ pressed }) => [styles.browseEquipmentCard, pressed && styles.browseEquipmentPressed]} onPress={() => setSelected(item)} accessibilityRole="button" accessibilityLabel={`View ${item.equipment_type}, ${formatPrice(item.price)} per ${item.rental_unit}`}>
@@ -484,7 +480,7 @@ function FarmerListings() {
   });
   if (editing) {
     return (
-      <ListingEditor listing={editing === "new" ? undefined : editing} onClose={() => setEditing(null)} onSaved={() => {
+      <ListingEditor listing={editing === "new" ? undefined : editing} onClose={() => setEditing(null)} onReturnToList={() => {
         setEditing(null);
         if (editing === "new") setPage(1);
       }} />
@@ -493,7 +489,7 @@ function FarmerListings() {
   return (
     <>
       <AppButton title="Create listing" onPress={() => setEditing("new")} />
-      <LoadState loading={listings.isPending} error={listings.error} retry={() => listings.refetch()}>
+      <LoadState loading={listings.isPending} hasData={listings.data !== undefined} error={listings.error} retry={() => listings.refetch()}>
         <AppButton title="Refresh listings" variant="secondary" loading={listings.isFetching} onPress={() => listings.refetch()} />
         {listings.data?.items.length === 0 && <Text style={supplyStyles.info}>No listings on this page.</Text>}
         {listings.data?.items.map((listing) => (
@@ -516,8 +512,8 @@ function FarmerListings() {
   );
 }
 
-function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClose: () => void; onSaved: () => void }) {
-  const [fields, setFields] = useState<ListingFields>(listing ? { ...listing, unit: normalizeSellingUnit(listing.unit) } : emptyListing);
+function ListingEditor({ listing, onClose, onReturnToList }: { listing?: Listing; onClose: () => void; onReturnToList: () => void }) {
+  const [fields, setFields] = useState<ListingFields>(listing ?? emptyListing);
   const [selectedFarmId, setSelectedFarmId] = useState("");
   const [quantity, setQuantity] = useState(listing ? String(listing.quantity) : "");
   const [price, setPrice] = useState(listing ? String(listing.price) : "");
@@ -540,10 +536,14 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
       listing ? updateListing(listing.id, { ...values, image: photo, version: listing.version })
         : createListing({ ...values, image: photo ?? "" }),
     onError: async (failure) => {
-      if (listing && failure instanceof ApiError && failure.status === 409) {
-        toast.show("This listing changed while you were editing. Reopen it to edit the latest version.", "error");
+      if (listing && failure instanceof ApiError && isListingVersionConflict(failure.status, failure.message)) {
+        toast.show(failure.message, "error");
         await queryClient.invalidateQueries({ queryKey: [...supplyQuery(userId), "listings"] });
         onClose();
+      } else if (!listing && failure instanceof ApiError && failure.timedOut) {
+        toast.show("The upload timed out. Check the refreshed listings before trying again.", "error");
+        void queryClient.invalidateQueries({ queryKey: [...supplyQuery(userId), "listings"] });
+        onReturnToList();
       } else {
         setError(failure.message);
       }
@@ -551,7 +551,7 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
     onSuccess: () => {
       toast.show("Listing saved.", "success");
       void queryClient.invalidateQueries({ queryKey: [...supplyQuery(userId), "listings"] });
-      onSaved();
+      onReturnToList();
     },
   });
   const suggestionInputs: PriceSuggestionRequest = {
@@ -622,20 +622,21 @@ function ListingEditor({ listing, onClose, onSaved }: { listing?: Listing; onClo
           setFields({ ...fields, crop_name: farm.crop });
         }}
       />
-      {farms.isError && (
+      {farms.isRefetchError && <RefreshNote>Could not refresh your farms.</RefreshNote>}
+      {farms.isLoadingError && (
         <>
           <Text accessibilityRole="alert" style={supplyStyles.error}>{farms.error.message}</Text>
           <AppButton title="Retry farms" variant="secondary" onPress={() => farms.refetch()} />
         </>
       )}
-      {farms.isSuccess && yieldOptions.length === 0 && !listing && <Text style={styles.helperText}>Add a farm with a crop first, then return here to list its yield.</Text>}
+      {farms.data && yieldOptions.length === 0 && !listing && <Text style={styles.helperText}>Add a farm with a crop first, then return here to list its yield.</Text>}
       <DropdownField label="Quality" value={fields.quality} placeholder="Choose quality" options={qualityOptions}
         onChange={(quality) => { setFields({ ...fields, quality }); }} />
       {listingFields.map(([field, label]) => (
         <FieldInput key={field} label={label} accessibilityLabel={label} value={fields[field]} multiline={field === "description"}
           maxLength={field === "description" ? 2000 : 120} onChangeText={(value) => { setFields({ ...fields, [field]: value }); }} />
       ))}
-      <DropdownField label="Unit" value={fields.unit} placeholder="Choose selling unit" options={sellingUnitOptions}
+      <DropdownField label="Unit" value={fields.unit} placeholder="Choose selling unit" options={listingUnitOptions(listing?.unit ?? "")}
         onChange={(unit) => { setFields({ ...fields, unit }); }} />
       <FieldInput label="District" accessibilityLabel="District" value={fields.location} maxLength={120}
         onChangeText={(location) => setFields({ ...fields, location })} />
@@ -673,14 +674,14 @@ function DropdownField({ label, value, placeholder, options, onChange, disabled 
   return (
     <View style={styles.dropdownWrap}>
       <View style={styles.dropdownLabelRow}>{icon}<Text style={styles.dropdownLabel}>{label}</Text></View>
-      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: open }} disabled={disabled} onPress={() => setOpen((current) => !current)} style={[styles.dropdownButton, disabled && styles.dropdownDisabled]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={label} aria-expanded={open} aria-disabled={disabled} disabled={disabled} onPress={() => setOpen((current) => !current)} style={[styles.dropdownButton, disabled && styles.dropdownDisabled]}>
         <Text style={[styles.dropdownValue, !selected && styles.dropdownPlaceholder]} numberOfLines={1}>{selected?.label || placeholder}</Text>
         <ChevronDown size={19} color={palette.primary} />
       </Pressable>
-      {open && !disabled && <View style={styles.dropdownMenu}>
+      {open && !disabled && <View style={styles.dropdownMenu} accessibilityRole="radiogroup">
         {options.map((option) => {
           const active = option.value === value;
-          return <Pressable accessibilityRole="button" accessibilityState={{ selected: active }} key={option.value} style={[styles.dropdownOption, active && styles.dropdownOptionActive]} onPress={() => { onChange(option.value); setOpen(false); }}>
+          return <Pressable accessibilityRole="radio" aria-checked={active} key={option.value} style={[styles.dropdownOption, active && styles.dropdownOptionActive]} onPress={() => { onChange(option.value); setOpen(false); }}>
             <Text style={[styles.dropdownOptionText, active && styles.dropdownOptionTextActive]}>{option.label}</Text>
             {active && <Check size={17} color={palette.primary} />}
           </Pressable>;

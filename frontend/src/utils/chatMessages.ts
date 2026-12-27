@@ -1,10 +1,18 @@
-import type { ChatMessage } from "../services/api/chat.ts";
+import type { ChatMessage, ChatMessagePage } from "../services/api/chat.ts";
 
 export function mergeChatMessages(current: ChatMessage[], incoming: ChatMessage[]) {
   const messages = new Map(current.map((message) => [message.id, message]));
   for (const message of incoming) messages.set(message.id, message);
   return [...messages.values()].sort((left, right) =>
     Date.parse(left.created_at) - Date.parse(right.created_at) || left.id.localeCompare(right.id));
+}
+
+export function refreshChatPage(current: ChatMessagePage | undefined, incoming: ChatMessagePage) {
+  if (!current?.messages.length) return incoming;
+  const incomingIds = new Set(incoming.messages.map((message) => message.id));
+  if (!current.messages.some((message) => incomingIds.has(message.id))) return incoming;
+  const messages = mergeChatMessages(current.messages, incoming.messages);
+  return { messages, has_more: incomingIds.has(messages[0].id) ? incoming.has_more : current.has_more };
 }
 
 export function chatLocationUrl(latitude: number, longitude: number) {

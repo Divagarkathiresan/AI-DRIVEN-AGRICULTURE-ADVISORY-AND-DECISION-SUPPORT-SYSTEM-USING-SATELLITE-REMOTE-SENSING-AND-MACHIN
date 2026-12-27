@@ -1,4 +1,4 @@
-import { apiClient } from "./client";
+import { apiClient, UPLOAD_TIMEOUT_MS } from "./client";
 
 export type ChatFarmer = { id: string; name: string };
 export type ChatConversation = {
@@ -37,4 +37,4 @@ export const fetchChatMessages = async (conversationId: string, before?: string,
   (await apiClient.get<ChatMessagePage>(`/conversations/${conversationId}/messages`, { params: { before }, signal })).data;
 
 export const sendChatMessage = async (conversationId: string, payload: ChatMessagePayload) =>
-  (await apiClient.post<ChatMessage>(`/conversations/${conversationId}/messages`, payload)).data;
+  (await apiClient.post<ChatMessage>(`/conversations/${conversationId}/messages`, payload, payload.media ? { timeout: UPLOAD_TIMEOUT_MS } : undefined)).data;

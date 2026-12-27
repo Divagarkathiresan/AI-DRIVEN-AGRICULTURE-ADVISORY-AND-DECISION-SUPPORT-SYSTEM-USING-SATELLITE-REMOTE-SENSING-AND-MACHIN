@@ -1,7 +1,7 @@
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{16,80}$/;
 
 export function canRetryRequest(method = "", route = "", idempotencyKey?: unknown, body?: unknown) {
-  if (method.toLowerCase() === "get") return true;
+  if (method.toLowerCase() === "get") return !/^\/farm\/[^/]+\/irrigation\/bulk$/.test(route);
   if (method.toLowerCase() !== "post") return false;
   if (route === "/farm") return typeof idempotencyKey === "string" && IDEMPOTENCY_KEY.test(idempotencyKey);
   const field = route === "/supply-chain/orders"

@@ -1,3 +1,5 @@
+import type { IrrigationReport } from "../types/domain";
+
 const DAY_MS = 86_400_000;
 
 export function indiaDateString(date = new Date()) {
@@ -6,6 +8,11 @@ export function indiaDateString(date = new Date()) {
   }).formatToParts(date);
   const part = (type: string) => parts.find((item) => item.type === type)?.value;
   return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+export function latestWeatherReport(reports: IrrigationReport[] | undefined, today = indiaDateString()) {
+  return reports?.findLast((report) => report.report_date <= today && calendarDay(report.report_date) !== null
+    && report.weather && Object.values(report.weather).some(Number.isFinite));
 }
 
 export function calendarDay(value?: string | null): number | null {

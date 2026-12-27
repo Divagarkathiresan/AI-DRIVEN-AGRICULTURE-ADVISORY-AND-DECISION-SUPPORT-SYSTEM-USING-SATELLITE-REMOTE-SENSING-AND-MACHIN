@@ -1,6 +1,8 @@
 import type { AuthSession } from "../types/domain";
 
-export function tokenExpiry(token: string): number | null {
+export const sessionExpiredMessage = "Your session has expired. Please log in again.";
+
+function tokenTimes(token: string) {
   const parts = token.split(".");
   const encoded = parts[1];
   if (parts.length !== 3 || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part)) || encoded.length % 4 === 1) return null;
@@ -18,11 +20,20 @@ export function tokenExpiry(token: string): number | null {
     }
   }
   try {
-    const { exp } = JSON.parse(bytes);
-    return typeof exp === "number" && Number.isFinite(exp * 1000) && exp > 0 ? exp * 1000 : null;
+    const { exp, iat } = JSON.parse(bytes);
+    if (typeof exp !== "number" || !Number.isFinite(exp * 1000) || exp <= 0) return null;
+    return {
+      duration: typeof iat === "number" && iat > 0 && iat < exp ? (exp - iat) * 1000 : null,
+    };
   } catch {
     return null;
   }
+}
+
+export function remainingSessionMs(session: AuthSession, now = Date.now()): number | null {
+  const duration = tokenTimes(session.accessToken)?.duration;
+  if (duration == null || session.receivedAt === undefined || now < session.receivedAt) return null;
+  return duration - (now - session.receivedAt);
 }
 
 export function parseAuthSession(value: string, now = Date.now()): AuthSession | null {
@@ -34,7 +45,11 @@ export function parseAuthSession(value: string, now = Date.now()): AuthSession |
       || typeof session.userId !== "string" || !session.userId.trim()
       || (session.name !== undefined && typeof session.name !== "string")
       || typeof session.accessToken !== "string"
-      || (tokenExpiry(session.accessToken) ?? 0) <= now) return null;
+      || (session.receivedAt !== undefined && !Number.isFinite(session.receivedAt))
+      || !tokenTimes(session.accessToken)) return null;
+
+    const remaining = remainingSessionMs(session as AuthSession, now);
+    if (remaining !== null && remaining <= 0) return null;
 
     return {
       isAuthenticated: true,
@@ -43,6 +58,7 @@ export function parseAuthSession(value: string, now = Date.now()): AuthSession |
       userId: session.userId,
       name: session.name,
       accessToken: session.accessToken,
+      ...(session.receivedAt !== undefined && { receivedAt: session.receivedAt }),
     };
   } catch {
     return null;

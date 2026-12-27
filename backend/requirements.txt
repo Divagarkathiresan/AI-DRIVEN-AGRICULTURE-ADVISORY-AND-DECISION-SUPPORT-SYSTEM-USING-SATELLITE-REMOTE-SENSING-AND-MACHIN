@@ -3,7 +3,6 @@ uvicorn>=0.34,<1
 pandas>=2.2,<4
 numpy>=2.0,<3
 scikit-learn==1.7.2
-xgboost>=3.1.2,<3.2
 joblib>=1.4,<2
 pydantic>=2.10,<3
 pymongo>=4.10,<5
@@ -13,3 +12,5 @@ requests>=2.32.4,<3
 PyJWT>=2.10,<3
 Pillow>=11.3,<14
 earthengine-api>=1.5,<2
+httplib2>=0.22,<1
+tzdata>=2025.1

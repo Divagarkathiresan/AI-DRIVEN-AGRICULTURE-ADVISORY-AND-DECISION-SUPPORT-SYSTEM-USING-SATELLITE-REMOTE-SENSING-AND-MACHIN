@@ -38,15 +38,15 @@ def edges_intersect(a, b, c, d):
 
 class Farm(BaseModel):
     user_id: str | None = None
-    farm_name: str
-    crop_name: str
+    farm_name: str = Field(max_length=100)
+    crop_name: str = Field(max_length=100)
     area: Area
     location: Location
-    boundary: list[tuple[float, float]] | None = None
-    soil_type: str | None = None
-    irrigation_type: str | None = None
+    boundary: list[tuple[float, float]] | None = Field(default=None, max_length=200)
+    soil_type: str | None = Field(default=None, max_length=100)
+    irrigation_type: str | None = Field(default=None, max_length=100)
     planting_date: datetime | None = None
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=2000)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     @field_validator("boundary")

@@ -29,7 +29,6 @@ def main():
     holdout = last_day + pd.Timedelta(days=1) - pd.DateOffset(years=1)
     validation = holdout - pd.DateOffset(months=6)
     comparisons = {}
-    models = {}
 
     print(f"Holdout: {holdout.date()} through {last_day.date()}")
     print(f"{'Crop':<8} {'Method':<17} {'MAPE (%)':>10} {'MAE (INR/quintal)':>19}")
@@ -54,7 +53,6 @@ def main():
             target.loc[tune], candidate.predict(features.loc[tune])
         ))
         model.fit(features.loc[train], target.loc[train])
-        models[crop] = model
         comparisons[crop] = {
             "Last value": scores(target.loc[test], features.loc[test, "lag_1"]),
             "7-day mean": scores(target.loc[test], features.loc[test, "mean_7"]),
@@ -67,25 +65,19 @@ def main():
         all(results["XGBoost"][metric] < results["7-day mean"][metric] for metric in ("mape", "mae"))
         for results in comparisons.values()
     ) else "7-day mean"
+    if winner == "XGBoost":
+        print("XGBoost beat the 7-day mean on the holdout. Keeping the 7-day mean as the deployed forecast.")
 
     artifact = {
-        "method": winner,
+        "method": "7-day mean",
         "holdout_start": holdout.date().isoformat(),
         "holdout_end": last_day.date().isoformat(),
         "typical_error_percent": {
-            crop: round(results[winner]["mape"], 2) for crop, results in comparisons.items()
+            crop: round(results["7-day mean"]["mape"], 2) for crop, results in comparisons.items()
         },
     }
-    model_path = SAVED / "market_price_model.joblib"
-    if winner == "XGBoost":
-        import joblib
-        joblib.dump(models, model_path)
-    else:
-        model_path.unlink(missing_ok=True)
-    for name in ("encoders.joblib", "features.joblib"):
-        (SAVED / name).unlink(missing_ok=True)
     (SAVED / "market_forecast.json").write_text(json.dumps(artifact, indent=2) + "\n")
-    print(f"Selected forecast: {winner}")
+    print("Selected forecast: 7-day mean")
 
 
 if __name__ == "__main__":

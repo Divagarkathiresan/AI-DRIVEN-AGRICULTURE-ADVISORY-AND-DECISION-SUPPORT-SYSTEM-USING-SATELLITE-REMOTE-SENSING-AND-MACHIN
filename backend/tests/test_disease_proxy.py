@@ -78,3 +78,22 @@ def test_disease_proxy_requires_an_assessment_status(api, account, monkeypatch):
     response = predict(api, farmer, picture())
     assert response.status_code == 200
     assert response.json()["explanation"] == {"error": "Could not generate visual explanation"}
+
+
+@pytest.mark.parametrize("form", [
+    {"weather_humidity": "NaN"}, {"weather_temperature": "Infinity"},
+    {"weather_rainfall": "-Infinity"}, {"growth_stage": "seed\0ling"},
+])
+def test_disease_proxy_rejects_invalid_form_values(api, account, form):
+    _, farmer = account()
+    assert predict(api, farmer, picture(), **form).status_code == 422
+
+
+def test_disease_proxy_passes_busy_retry_header(api, account, monkeypatch):
+    _, farmer = account()
+    monkeypatch.setattr(routes.requests, "post", lambda *a, **kw: SimpleNamespace(
+        status_code=503, headers={"Retry-After": "1"},
+    ))
+    response = predict(api, farmer, picture())
+    assert response.status_code == 503 and response.headers["Retry-After"] == "1"
+    assert "busy" in response.json()["detail"]

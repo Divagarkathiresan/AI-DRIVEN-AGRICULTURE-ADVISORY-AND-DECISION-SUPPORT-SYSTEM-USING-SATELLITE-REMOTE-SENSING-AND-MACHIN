@@ -1,23 +1,28 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import jwt
 import pytest
+import requests
 from bson import ObjectId
 from PIL import Image
 
+from app import india_date, routes
 from app.auth import _jwt_secret
 from app.database import connection
-from irrigation import irrigation_service
+from app.india_date import today
+from irrigation import irrigation_service, weather
 from irrigation.recommendation import IrrigationRecommendation
 from irrigation.soil_moisture import SoilMoistureEstimator
 from irrigation.water_requirement import WaterRequirementCalculator
 from irrigation.weather import WeatherService
 
 
-TODAY = date.today()
+TODAY = today()
+original_weather = WeatherService.get_weather
 PAST = TODAY - timedelta(days=8)
 BOUNDARY = [[77, 11], [77.001, 11], [77, 11.001]]
 FARM = {
@@ -90,6 +95,7 @@ def test_reports_pass_polygon_and_sign_images_per_farm(api, example):
         assert api.get(f"/irrigation-images/{expired}").status_code == 404
     login_token = farmer["Authorization"].split()[-1]
     assert api.get(f"/irrigation-images/{login_token}").status_code == 404
+    assert api.get(f"/media/{token}").status_code == 404
     assert api.get(f"/output/ndvi_images/{farm_id}_{PAST}/ndvi.png").status_code == 404
     stored = connection.irrigation_reports_collection.find_one({"farm_id": farm_id})
     assert stored["satellite"]["ndvi_image_url"] == f"output/ndvi_images/{farm_id}_{PAST}/ndvi.png"
@@ -173,6 +179,13 @@ def test_irrigation_dates_ids_and_concurrent_upserts(api, example):
     assert connection.irrigation_reports_collection.count_documents({"farm_id": farm_id}) == 1
 
 
+def test_irrigation_accepts_a_stored_plural_area_unit(api, example):
+    url, _, farmer, farm_id, calls, _ = example
+    connection.farms_collection.update_one({"_id": ObjectId(farm_id)}, {"$set": {"area": {"value": 2, "unit": "acres"}}})
+    assert request_report(api, url, farmer)["water_requirement"]["farm_area"] == 2
+    assert calls[0][3] == 2 * 4046.86
+
+
 def test_weather_archive_and_unknowns(monkeypatch):
     def archive(url, params, **kwargs):
         assert url == WeatherService.ARCHIVE_URL
@@ -201,3 +214,79 @@ def test_advice_survives_a_failed_image_download(api, example, monkeypatch):
     assert report["recommendation"]["irrigation_status"] == "Immediate Irrigation"
     assert report["satellite"]["average_ndvi"] == 0.42
     assert all(report["satellite"][field] is None for field in irrigation_service.IMAGE_FILES)
+
+
+def test_india_midnight_forecast_and_future_planting(api, example, monkeypatch):
+    url, _, farmer, farm_id, *_ = example
+    boundary = datetime(2026, 12, 26, 18, 35, tzinfo=timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return boundary.astimezone(tz)
+
+    monkeypatch.setattr(india_date, "datetime", Clock)
+    assert today().isoformat() == "2026-12-27"
+    assert api.get(url, headers=farmer).json()["report_date"] == "2026-12-27"
+
+    def forecast(url, params, **kwargs):
+        assert url == WeatherService.FORECAST_URL and params["forecast_days"] == 1
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"daily": {"time": ["2026-12-27"]}})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(weather.requests, "get", forecast)
+        assert original_weather(11, 77, "2026-12-27") == dict.fromkeys(weather.WEATHER_KEYS)
+    connection.farms_collection.update_one({"_id": ObjectId(farm_id)}, {"$set": {
+        "planting_date": datetime(2026, 12, 27, 19, tzinfo=timezone.utc),
+    }})
+    result = request_report(api, url, farmer, date(2026, 12, 27))
+    assert result["crop_day"] is None and result["crop_stage"] is None
+    assert api.get(f"{url}/reports", headers=farmer).json()["reports"][0]["crop_day"] is None
+
+
+def test_irrigation_generation_rejects_a_fifth_request_and_releases_slots(api, example, monkeypatch):
+    url, _, farmer, *_ = example
+    entered = Barrier(5)
+    release = Event()
+    original = routes.IrrigationService.generate_irrigation_plan
+
+    def slow(*args):
+        entered.wait(timeout=10)
+        assert release.wait(timeout=10)
+        return original(*args)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=4) as pool:
+        patch.setattr(routes.IrrigationService, "generate_irrigation_plan", slow)
+        jobs = [pool.submit(request_report, api, url, farmer) for _ in range(4)]
+        try:
+            entered.wait(timeout=10)
+            overflow = api.get(f"{url}/bulk", headers={**farmer, "Origin": "http://localhost:8081"},
+                               params={"start_date": PAST, "end_date": PAST})
+            assert overflow.status_code == 503 and int(overflow.headers["Retry-After"]) > 0
+            assert overflow.headers["access-control-expose-headers"] == "Retry-After"
+        finally:
+            release.set()
+        for job in jobs:
+            assert job.result(timeout=10)["weather"]["humidity"] == 50
+
+    def fail(*args):
+        raise RuntimeError("generation failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(routes.IrrigationService, "generate_irrigation_plan", fail)
+        for _ in range(5):
+            with pytest.raises(RuntimeError, match="generation failed"):
+                request_report(api, url, farmer, PAST - timedelta(days=1))
+    request_report(api, url, farmer, PAST - timedelta(days=1))
+
+
+def test_weather_logs_error_type_and_status_without_url_or_coordinates(monkeypatch, caplog):
+    def fail(*args, **kwargs):
+        response = requests.Response()
+        response.status_code = 502
+        raise requests.HTTPError("https://weather.example/?latitude=11.238&longitude=77.534", response=response)
+
+    monkeypatch.setattr(weather.requests, "get", fail)
+    assert WeatherService.get_weather(11.238, 77.534, PAST.isoformat()) == dict.fromkeys(weather.WEATHER_KEYS)
+    assert "HTTPError" in caplog.text and "502" in caplog.text
+    assert all(text not in caplog.text for text in ("https://", "11.238", "77.534"))

@@ -35,11 +35,21 @@ def distance(a, b):
         lat2, lon2 = float(b["latitude"]), float(b["longitude"])
         if not (-90 <= lat1 <= 90 and -90 <= lat2 <= 90 and -180 <= lon1 <= 180 and -180 <= lon2 <= 180):
             return None
+        lat1, lon1, lat2, lon2 = (round(value, 1) for value in (lat1, lon1, lat2, lon2))
         p1, p2 = math.radians(lat1), math.radians(lat2)
         h = math.sin((p2-p1)/2)**2 + math.cos(p1)*math.cos(p2)*math.sin(math.radians(lon2-lon1)/2)**2
         return 12742 * math.asin(math.sqrt(min(1, h)))
     except (TypeError, KeyError, ValueError):
         return None
+
+
+def distance_band(kilometres):
+    if kilometres is None:
+        return None
+    for limit in (25, 50, 100):
+        if kilometres <= limit:
+            return f"Within {limit} km"
+    return "More than 100 km"
 
 
 def match_profile(account, farms):
@@ -133,14 +143,17 @@ def recommendations(farmer: Farmer, q: str = Query(default="", max_length=100)):
         if nearest is not None and nearest <= 25: reasons.append("nearby")
         connection = connections.get(":".join(sorted([farmer.user_id, user_id])))
         status = "connect" if not connection else "connected" if connection["status"] == "accepted" else "requested" if connection["sender_id"] == farmer.user_id else "accept"
-        result.append({"id": user_id, "name": name, "location": location, "distance_km": round(nearest) if nearest is not None else None, "crops": crops, "farming_method": account.get("farming_method"), "experience": account.get("farming_experience"), "score": score, "same_crop": factors.get("current_crop", 0) > 0, "connection_status": status, "reason": " and ".join(reasons) if reasons else "Suggested farmer"})
+        result.append({"id": user_id, "name": name, "location": location, "distance_band": distance_band(nearest), "crops": crops, "farming_method": account.get("farming_method"), "experience": account.get("farming_experience"), "score": score, "same_crop": factors.get("current_crop", 0) > 0, "connection_status": status, "reason": " and ".join(reasons) if reasons else "Suggested farmer"})
     result.sort(key=lambda item: (item["score"] is not None, item["score"] or 0), reverse=True)
     return {"farmers": result}
 
 
 @router.post("/requests/{target_id}")
 def request_connection(target_id: str, farmer: Farmer):
-    if not ObjectId.is_valid(target_id) or target_id == farmer.user_id:
+    if not ObjectId.is_valid(target_id):
+        raise HTTPException(422, "Choose another farmer.")
+    target_id = str(ObjectId(target_id))
+    if target_id == farmer.user_id:
         raise HTTPException(422, "Choose another farmer.")
     target = db.users_collection.find_one({"_id": ObjectId(target_id), "role": {"$in": ["farmer", None]}, "discovery_enabled": {"$ne": False}})
     me = db.users_collection.find_one({"_id": ObjectId(farmer.user_id)})
@@ -156,6 +169,9 @@ def request_connection(target_id: str, farmer: Farmer):
 
 @router.post("/requests/{target_id}/accept")
 def accept_connection(target_id: str, farmer: Farmer):
+    if not ObjectId.is_valid(target_id):
+        raise HTTPException(404, "Pending request not found.")
+    target_id = str(ObjectId(target_id))
     pair = ":".join(sorted([farmer.user_id, target_id]))
     result = db.farmer_connections.update_one({"_id": pair, "members": farmer.user_id, "sender_id": target_id, "status": "pending"}, {"$set": {"status": "accepted"}})
     if not result.modified_count:

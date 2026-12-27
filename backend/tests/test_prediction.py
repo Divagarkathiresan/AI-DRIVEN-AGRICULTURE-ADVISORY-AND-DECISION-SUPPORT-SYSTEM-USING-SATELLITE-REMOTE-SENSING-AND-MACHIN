@@ -1,11 +1,18 @@
 from datetime import date, datetime, time, timedelta, timezone
 from importlib.metadata import version
+import json
+from pathlib import Path
+import runpy
+import sys
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+import joblib
 
 from app import routes
 from app.database import connection
+from app.india_date import today
 
 
 CROP_INPUT = {
@@ -88,7 +95,7 @@ def test_market_rejects_insufficient_or_gappy_history(api, account, days):
 
 def test_market_staleness_boundary(api, account):
     _, farmer = account()
-    data_as_of = datetime.now(timezone.utc).date() - timedelta(days=7)
+    data_as_of = today() - timedelta(days=7)
     connection.market_prices_collection.insert_many([
         {"crop": "Pepper", "date": (data_as_of - timedelta(days=day)).isoformat(), "modal_price": 100}
         for day in range(7)
@@ -108,3 +115,59 @@ def test_imported_prices_feed_the_forecast(api, account):
         assert response.status_code == 200, response.text
         assert response.json()["data_as_of"] == "2026-06-23"
         assert response.json()["is_stale"] is True
+
+
+def test_training_reports_an_xgboost_win_but_writes_only_the_mean(tmp_path, monkeypatch, capsys):
+    class ExactRegressor:
+        def __init__(self, **kwargs):
+            pass
+
+        def fit(self, features, target):
+            return self
+
+        def predict(self, features):
+            return features["lag_1"] + 1
+
+    monkeypatch.setitem(sys.modules, "xgboost", SimpleNamespace(XGBRegressor=ExactRegressor))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    root = Path(__file__).resolve().parents[2]
+    dataset = tmp_path / "ml" / "datasets"
+    dataset.mkdir(parents=True)
+    pd.DataFrame({
+        "date": pd.date_range("2021-01-01", periods=950).strftime("%Y-%m-%d"),
+        "crop": "Tomato", "modal_price": range(100, 1050),
+    }).to_csv(dataset / "coimbatore_market_prices.csv", index=False)
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    script = runpy.run_path(root / "ml" / "training" / "train_market_price.py")
+    train = script["main"]
+    monkeypatch.setitem(train.__globals__, "ROOT", tmp_path)
+    monkeypatch.setitem(train.__globals__, "SAVED", saved)
+    train()
+    assert "XGBoost beat the 7-day mean" in capsys.readouterr().out
+    assert list(saved.iterdir()) == [saved / "market_forecast.json"]
+    forecast = json.loads((saved / "market_forecast.json").read_text())
+    assert forecast["method"] == "7-day mean" and forecast["typical_error_percent"]["Tomato"] > 0
+
+
+def test_api_model_loader_uses_the_mean_even_with_legacy_method_metadata(monkeypatch):
+    from app import model_loader
+
+    loads = []
+    read_text = Path.read_text
+
+    def load(path):
+        loads.append(path.name)
+        assert path.suffix == ".pkl"
+        return object()
+
+    def legacy_metadata(path, *args, **kwargs):
+        if path.name == "market_forecast.json":
+            return '{"method": "XGBoost"}'
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(joblib, "load", load)
+    monkeypatch.setattr(Path, "read_text", legacy_metadata)
+    loader = runpy.run_path(model_loader.__file__)
+    assert loads == ["crop_model.pkl", "label_encoder.pkl"]
+    assert loader["predict_price"](pd.DataFrame({"mean_7": [123]})) == 123

@@ -40,8 +40,9 @@ class WaterRequirementCalculator:
 
     @staticmethod
     def area_in_square_metres(area: float, unit: str):
-        if unit.lower() == "acre":
+        unit = unit.lower().removesuffix("s")
+        if unit == "acre":
             return area * 4046.86
-        if unit.lower() == "hectare":
+        if unit == "hectare":
             return area * 10000
         raise ValueError("Area unit must be 'acre' or 'hectare'.")

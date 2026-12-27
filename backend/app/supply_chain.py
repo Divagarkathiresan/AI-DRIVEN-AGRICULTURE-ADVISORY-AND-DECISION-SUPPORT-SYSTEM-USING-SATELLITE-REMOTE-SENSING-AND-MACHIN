@@ -18,6 +18,7 @@ import requests
 
 from .auth import CurrentUser, account_role, get_account, require_buyer, require_farmer
 from .database import connection as db
+from .media import media_url
 from .supply_chain_schemas import (
     MAX_IMAGE_BYTES,
     MAX_QUANTITY,
@@ -38,7 +39,17 @@ Farmer = Annotated[CurrentUser, Depends(require_farmer)]
 Buyer = Annotated[dict, Depends(require_buyer)]
 Account = Annotated[dict, Depends(get_account)]
 Page = Annotated[int, Query(ge=1, le=10000)]
+EquipmentPage = Annotated[int, Query(ge=1)]
 PAGE_SIZE = 24
+EQUIPMENT_PAGE_SIZE = 50
+EQUIPMENT_PROJECTION = {
+    field: 1 for field in (
+        "farmer_id", "equipment_type", "price_minor", "rental_unit", "location", "start_at", "end_at",
+        "active", "status", "requested_by", "lent_to", "created_at", "updated_at",
+    )
+}
+EQUIPMENT_PROJECTION["image_count"] = {"$size": {"$ifNull": ["$images", []]}}
+AVAILABLE_EQUIPMENT = [{"status": "available"}, {"status": {"$exists": False}, "active": True}]
 VISIBLE = {"removed": False, "available": True, "stock": {"$gt": 0}}
 FARMER_TRANSITIONS = {
     "Pending": {"Accepted", "Rejected"},
@@ -69,9 +80,11 @@ def order_notification_response(document: dict):
 def add_order_notifications(order: dict, status: str, now: datetime, session):
     crop = f"{order['crop_name']} · {order['variety']}"
     if status == "Pending":
+        whole, thousandths = divmod(order["quantity_units"], QUANTITY_SCALE)
+        quantity = f"{whole}.{thousandths:03d}".rstrip("0").rstrip(".")
         messages = {
             order["buyer_id"]: ("Order placed", f"Your order for {crop} has been sent to the farmer."),
-            order["farmer_id"]: ("New order received", f"A buyer ordered {order['quantity_units'] / QUANTITY_SCALE:g} {order['unit']} of {crop}."),
+            order["farmer_id"]: ("New order received", f"A buyer ordered {quantity} {order['unit']} of {crop}."),
         }
     else:
         messages = {
@@ -179,14 +192,16 @@ def normalize_image(encoded: str) -> bytes:
         if len(raw) > MAX_IMAGE_BYTES:
             raise ValueError("Image too large")
         with Image.open(BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as image:
-            if image.width * image.height > 12_000_000 or getattr(image, "is_animated", False):
+            if image.width * image.height > 12_000_000 or (
+                image.format != "MPO" and getattr(image, "is_animated", False)
+            ):
                 raise ValueError("Unsupported image")
             image = ImageOps.exif_transpose(image)
             image.thumbnail((1200, 1200))
             output = BytesIO()
             image.convert("RGB").save(output, format="JPEG", quality=82)
             return output.getvalue()
-    except (binascii.Error, UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as error:
+    except (binascii.Error, UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
         raise HTTPException(status_code=422, detail="Use a valid JPEG, PNG, or WebP image up to 2 MB and 12 megapixels.") from error
 
 
@@ -220,6 +235,7 @@ def equipment_party(user_id):
 
 def equipment_response(document: dict):
     status = document.get("status", "available" if document.get("active") else "revoked")
+    end_at = document.get("end_at")
     return {
         "id": str(document["_id"]),
         "equipment_type": document["equipment_type"],
@@ -227,24 +243,29 @@ def equipment_response(document: dict):
         "rental_unit": document["rental_unit"],
         "location": document["location"],
         "start_at": document.get("start_at"),
-        "end_at": document.get("end_at"),
+        "end_at": end_at,
         "active": status == "available",
         "status": status,
+        "overdue": status == "lent" and end_at is not None and end_at <= datetime.now(timezone.utc),
         "requested_by": equipment_party(document.get("requested_by")) if status == "requested" else None,
         "lent_to": equipment_party(document.get("lent_to")) if status == "lent" else None,
         "created_at": document["created_at"],
         "updated_at": document["updated_at"],
-        "images": [f"data:image/jpeg;base64,{base64.b64encode(image).decode('ascii')}" for image in document["images"]],
+        "images": [media_url("equipment", document["_id"], index) for index in range(document["image_count"])],
     }
 
 
 def expire_equipment():
     now = datetime.now(timezone.utc)
     db.equipment_listings.update_many(
+        {"status": "expired", "lent_to": {"$type": "string", "$ne": ""}},
+        {"$set": {"status": "lent", "active": False, "updated_at": now}, "$unset": {"requested_by": ""}},
+    )
+    db.equipment_listings.update_many(
         {
             "end_at": {"$lte": now},
             "$or": [
-                {"status": {"$in": ["available", "requested", "lent"]}},
+                {"status": {"$in": ["available", "requested"]}},
                 {"status": {"$exists": False}, "active": True},
             ],
         },
@@ -280,14 +301,23 @@ def create_equipment_listing(data: EquipmentCreate, farmer: Farmer):
         "updated_at": now,
     }
     db.equipment_listings.insert_one(equipment)
-    return equipment_response(equipment)
+    return equipment_response({**equipment, "image_count": len(equipment["images"])})
+
+
+def equipment_with_owner(item):
+    owner = equipment_party(item["farmer_id"])
+    return {**equipment_response(item), "farmer_name": owner["name"]}
+
+
+def equipment_page(query, page, serialize, *, sort_by="created_at"):
+    cursor = db.equipment_listings.find(query, EQUIPMENT_PROJECTION).sort([(sort_by, -1), ("_id", -1)])
+    return page_results(cursor, page, serialize, size=EQUIPMENT_PAGE_SIZE)
 
 
 @router.get("/equipment")
-def farmer_equipment_listings(farmer: Farmer):
+def farmer_equipment_listings(farmer: Farmer, page: EquipmentPage = 1):
     expire_equipment()
-    equipment = db.equipment_listings.find({"farmer_id": farmer.user_id}).sort([("created_at", -1), ("_id", -1)])
-    return {"items": [equipment_response(item) for item in equipment]}
+    return equipment_page({"farmer_id": farmer.user_id}, page, equipment_response)
 
 
 @router.get("/equipment/available")
@@ -295,37 +325,42 @@ def available_equipment_listings(
     farmer: Farmer,
     equipment_type: Annotated[str, Query(max_length=120)] = "",
     location: Annotated[str, Query(max_length=120)] = "",
+    page: EquipmentPage = 1,
 ):
     expire_equipment()
     query = {
         "farmer_id": {"$ne": farmer.user_id}, "end_at": {"$gt": datetime.now(timezone.utc)},
-        "$or": [{"status": "available"}, {"status": {"$exists": False}, "active": True}],
+        "$or": AVAILABLE_EQUIPMENT,
     }
     for field, value in (("equipment_type", equipment_type), ("location", location)):
         if value.strip():
             query[field] = {"$regex": re.escape(value.strip()), "$options": "i"}
-    equipment = db.equipment_listings.find(query).sort([("created_at", -1), ("_id", -1)])
-    items = []
-    for item in equipment:
-        owner = db.users_collection.find_one({"_id": object_id(item["farmer_id"])}, {"name": 1})
-        items.append({**equipment_response(item), "farmer_name": (owner or {}).get("name", "Farmer")})
-    return {"items": items}
+    return equipment_page(query, page, equipment_with_owner)
 
 
 @router.get("/equipment/lent-to-me")
-def equipment_lent_to_farmer(farmer: Farmer):
+def equipment_lent_to_farmer(farmer: Farmer, page: EquipmentPage = 1):
     expire_equipment()
-    equipment = db.equipment_listings.find(
-        {"$or": [
-            {"requested_by": farmer.user_id, "status": "requested"},
-            {"lent_to": farmer.user_id, "status": "lent"},
-        ], "end_at": {"$gt": datetime.now(timezone.utc)}}
-    ).sort([("updated_at", -1), ("_id", -1)])
-    items = []
-    for item in equipment:
-        owner = db.users_collection.find_one({"_id": object_id(item["farmer_id"])}, {"name": 1})
-        items.append({**equipment_response(item), "farmer_name": (owner or {}).get("name", "Farmer")})
-    return {"items": items}
+    query = {"$or": [
+        {"requested_by": farmer.user_id, "status": "requested"},
+        {"lent_to": farmer.user_id, "status": "lent"},
+    ]}
+    return equipment_page(query, page, equipment_with_owner, sort_by="updated_at")
+
+
+@router.get("/equipment/{equipment_id}")
+def equipment_detail(equipment_id: str, farmer: Farmer):
+    identifier = object_id(equipment_id)
+    expire_equipment()
+    item = db.equipment_listings.find_one({"_id": identifier, "$or": [
+        {"farmer_id": farmer.user_id},
+        {"requested_by": farmer.user_id, "status": "requested"},
+        {"lent_to": farmer.user_id, "status": "lent"},
+        {"$or": AVAILABLE_EQUIPMENT, "end_at": {"$gt": datetime.now(timezone.utc)}},
+    ]}, EQUIPMENT_PROJECTION)
+    if not item:
+        raise HTTPException(404, "Equipment listing not found.")
+    return equipment_with_owner(item)
 
 
 EQUIPMENT_TRANSITIONS = {
@@ -344,7 +379,9 @@ def change_equipment(equipment_id: str, farmer: CurrentUser, action: str):
     current, target = EQUIPMENT_TRANSITIONS[action]
     now = datetime.now(timezone.utc)
     owner = farmer.user_id
-    query = {"_id": identifier, "end_at": {"$gt": now}}
+    query = {"_id": identifier}
+    if action != "return":
+        query["end_at"] = {"$gt": now}
     states = [{"status": {"$in": current}}]
     if "available" in current:
         states.append({"status": {"$exists": False}, "active": True})
@@ -361,8 +398,11 @@ def change_equipment(equipment_id: str, farmer: CurrentUser, action: str):
         "requested_by": owner if action == "request" else "$$REMOVE",
         "lent_to": "$requested_by" if action == "approve" else "$$REMOVE",
     }
+    if action == "return":
+        in_window = {"$gt": ["$end_at", now]}
+        update.update(status={"$cond": [in_window, "available", "expired"]}, active=in_window)
     changed = db.equipment_listings.find_one_and_update(
-        query, [{"$set": update}], return_document=ReturnDocument.AFTER,
+        query, [{"$set": update}], projection=EQUIPMENT_PROJECTION, return_document=ReturnDocument.AFTER,
     )
     if changed:
         return equipment_response(changed)
@@ -437,9 +477,10 @@ def order_response(document: dict):
     }
 
 
-def page_results(cursor, page: int, serialize):
-    documents = list(cursor.skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE + 1))
-    return {"items": [serialize(doc) for doc in documents[:PAGE_SIZE]], "has_more": len(documents) > PAGE_SIZE}
+def page_results(cursor, page: int, serialize, *, size=PAGE_SIZE):
+    offset = (page - 1) * size
+    documents = list(cursor.skip(offset).limit(size + 1)) if offset < 2**63 else []
+    return {"items": [serialize(doc) for doc in documents[:size]], "has_more": len(documents) > size}
 
 
 def contact(account: dict):

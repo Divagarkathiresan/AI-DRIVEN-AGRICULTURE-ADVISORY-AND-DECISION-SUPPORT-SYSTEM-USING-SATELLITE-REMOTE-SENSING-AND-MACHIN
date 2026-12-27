@@ -3,6 +3,7 @@ from datetime import date
 from math import isfinite
 
 import requests
+from app.india_date import INDIA, today
 
 
 logger = logging.getLogger(__name__)
@@ -25,9 +26,9 @@ class WeatherService:
 
     @staticmethod
     def get_weather(latitude: float, longitude: float, report_date: str):
-        today = date.today()
+        current_date = today()
         target = date.fromisoformat(report_date)
-        archive = target < today
+        archive = target < current_date
         params = {
             "latitude": latitude,
             "longitude": longitude,
@@ -35,13 +36,14 @@ class WeatherService:
                 field for name, field in WEATHER_KEYS.items()
                 if not archive or name != "rain_probability"
             ],
-            "timezone": "auto",
+            "timezone": INDIA.key,
         }
         if archive:
             params.update(start_date=report_date, end_date=report_date)
         else:
-            params["forecast_days"] = (target - today).days + 1
+            params["forecast_days"] = (target - current_date).days + 1
 
+        response = None
         try:
             response = requests.get(
                 WeatherService.ARCHIVE_URL if archive else WeatherService.FORECAST_URL,
@@ -50,8 +52,12 @@ class WeatherService:
             response.raise_for_status()
             daily = response.json()["daily"]
             index = daily["time"].index(report_date)
-        except (requests.RequestException, KeyError, TypeError, ValueError):
-            logger.warning("Weather data is unavailable", exc_info=True)
+        except (requests.RequestException, KeyError, TypeError, ValueError) as error:
+            failure_response = getattr(error, "response", response)
+            if failure_response is None:
+                failure_response = response
+            logger.warning("Weather data is unavailable (%s, status=%s)",
+                           type(error).__name__, getattr(failure_response, "status_code", None))
             return dict.fromkeys(WEATHER_KEYS)
 
         weather = {}

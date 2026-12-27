@@ -1,17 +1,18 @@
 """Private and group farmer conversations."""
 
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from .auth import CurrentUser, require_farmer
 from .database import connection as db
+from .media import media_url
 from .supply_chain import normalize_image, run_transaction
 from .supply_chain_schemas import ImagePayload
 
@@ -19,6 +20,7 @@ router = APIRouter(prefix="/conversations", tags=["farmer conversations"])
 Farmer = Annotated[CurrentUser, Depends(require_farmer)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 PAGE_SIZE = 200
+MESSAGE_PROJECTION = {"media.data": 0}
 
 
 class DirectConversationCreate(BaseModel):
@@ -190,7 +192,7 @@ def get_messages(conversation_id: str, farmer: Farmer, before: str | None = Quer
             {"created_at": {"$lt": cursor["created_at"]}},
             {"created_at": cursor["created_at"], "_id": {"$lt": cursor["_id"]}},
         ]
-    messages = list(db.chat_messages.find(query).sort([("created_at", -1), ("_id", -1)]).limit(PAGE_SIZE + 1))
+    messages = list(db.chat_messages.find(query, MESSAGE_PROJECTION).sort([("created_at", -1), ("_id", -1)]).limit(PAGE_SIZE + 1))
     page = messages[:PAGE_SIZE]
     response = {"messages": [message_response(message) for message in reversed(page)], "has_more": len(messages) > PAGE_SIZE}
     if page:
@@ -204,9 +206,29 @@ def get_messages(conversation_id: str, farmer: Farmer, before: str | None = Quer
 def message_response(message: dict) -> dict:
     media = message.get("media")
     if media:
-        media = {**media, "url": f"data:{media['mime_type']};base64,{media['data']}"}
-        media.pop("data", None)
+        media = {"mime_type": media["mime_type"], "file_name": media.get("file_name"),
+                 "url": media_url("chat", message["_id"])}
     return {"id": str(message["_id"]), "sender_id": message["sender_id"], "sender_name": message["sender_name"], "text": message.get("text"), "media": media, "location": message.get("location"), "created_at": message["created_at"]}
+
+
+@router.post("/{conversation_id}/leave", status_code=204)
+def leave_conversation(conversation_id: str, farmer: Farmer):
+    query = {"_id": oid(conversation_id), "member_ids": farmer.user_id}
+
+    def leave(session):
+        conversation = db.conversations.find_one(query, {"kind": 1}, session=session)
+        if not conversation:
+            raise HTTPException(404, "Conversation not found")
+        if conversation["kind"] != "group":
+            raise HTTPException(422, "Only group conversations can be left.")
+        db.conversations.update_one(query, {"$pull": {"member_ids": farmer.user_id}}, session=session)
+        db.chat_messages.update_many(
+            {"conversation_id": str(conversation["_id"]), "unread_by": farmer.user_id},
+            {"$pull": {"unread_by": farmer.user_id}}, session=session,
+        )
+
+    run_transaction(leave)
+    return Response(status_code=204)
 
 
 @router.post("/{conversation_id}/messages")
@@ -225,7 +247,7 @@ def send_message(conversation_id: str, data: MessageCreate, farmer: Farmer):
     identity = {"conversation_id": conversation_id, "sender_id": farmer.user_id}
     if data.client_id is not None:
         identity["client_id"] = data.client_id
-        existing = db.chat_messages.find_one(identity)
+        existing = db.chat_messages.find_one(identity, MESSAGE_PROJECTION)
         if existing:
             return message_response(existing)
 
@@ -236,22 +258,25 @@ def send_message(conversation_id: str, data: MessageCreate, farmer: Farmer):
             "data": base64.b64encode(photo).decode("ascii"), "mime_type": "image/jpeg",
             "file_name": data.media.file_name,
         }
-    now = datetime.now(timezone.utc)
-    recipients = [member for member in conversation["member_ids"] if member != farmer.user_id]
     document = {
         **identity, "sender_name": account.get("name", "Farmer"), "text": data.text, "media": media,
-        "location": data.location.model_dump() if data.location else None, "unread_by": recipients, "created_at": now,
+        "location": data.location.model_dump() if data.location else None,
     }
     preview = data.text or ("📍 Location shared" if data.location else "📷 Photo")
 
     def insert_and_set_preview(session):
+        current = db.conversations.find_one(
+            {"_id": conversation["_id"], "member_ids": farmer.user_id}, session=session,
+        )
+        if not current:
+            raise HTTPException(404, "Conversation not found")
+        now = datetime.now(timezone.utc)
+        if previous := current.get("last_message_at"):
+            now = max(now, previous + timedelta(milliseconds=1))
+        document.update(created_at=now, unread_by=[member for member in current["member_ids"] if member != farmer.user_id])
         inserted = db.chat_messages.insert_one(document, session=session)
         db.conversations.update_one(
-            {"_id": conversation["_id"], "$or": [
-                {"last_message_at": {"$lte": now}, "last_message_id": {"$exists": False}},
-                {"last_message_at": {"$lt": now}},
-                {"last_message_at": now, "last_message_id": {"$lt": inserted.inserted_id}},
-            ]},
+            {"_id": conversation["_id"]},
             {"$set": {"last_message": preview, "last_message_at": now, "last_message_id": inserted.inserted_id}},
             session=session,
         )
@@ -259,7 +284,7 @@ def send_message(conversation_id: str, data: MessageCreate, farmer: Farmer):
     try:
         run_transaction(insert_and_set_preview)
     except DuplicateKeyError:
-        existing = db.chat_messages.find_one(identity)
+        existing = db.chat_messages.find_one(identity, MESSAGE_PROJECTION)
         if existing is None:
             raise
         return message_response(existing)

@@ -11,8 +11,9 @@ import pytest
 from bson import ObjectId
 from PIL import Image
 
-from app import auth_routes
+from app import auth_routes, supply_chain
 from app.database import connection
+from test_auth import code_for
 
 BASE = "/supply-chain"
 FARMER = "+919100000001"
@@ -23,7 +24,7 @@ OTHER_BUYER = "+919100000004"
 
 def allow_resend(phone):
     connection.otp_collection.update_one(
-        {"_id": phone}, {"$set": {"sends": [datetime.now(timezone.utc) - timedelta(minutes=2)]}},
+        {"_id": phone}, {"$unset": {"cooldowns": ""}},
     )
 
 
@@ -33,7 +34,7 @@ def assert_status(response, code):
 
 
 def verify(api, phone):
-    otp = connection.otp_collection.find_one({"_id": phone})["otp"]
+    otp = code_for(phone)
     session = assert_status(api.post("/auth/verify-otp", json={"phone": phone, "otp": otp}), 200)
     return session, {"Authorization": f"Bearer {session['access_token']}"}
 
@@ -159,14 +160,14 @@ def test_authentication_and_legacy_farms(api):
 
     allow_resend(BUYER)
     assert_status(api.post("/auth/send-otp", json={"phone": BUYER, "role": "buyer"}), 200)
-    otp = connection.otp_collection.find_one({"_id": BUYER})["otp"]
+    otp = code_for(BUYER)
     session, _ = verify(api, BUYER)
     assert session["role"] == "buyer"
     assert_status(api.post("/auth/verify-otp", json={"phone": BUYER, "otp": otp}), 400)
 
     allow_resend(BUYER)
     assert_status(api.post("/auth/send-otp", json={"phone": BUYER, "role": "buyer"}), 200)
-    otp = connection.otp_collection.find_one({"_id": BUYER})["otp"]
+    otp = code_for(BUYER)
     wrong = "000000" if otp != "000000" else "111111"
     for _ in range(auth_routes.MAX_OTP_ATTEMPTS):
         assert_status(api.post("/auth/verify-otp", json={"phone": BUYER, "otp": wrong}), 400)
@@ -360,6 +361,32 @@ def test_notification_read_can_target_a_subset(api, account):
     assert [item["_id"] for item in connection.order_notifications.find({"read": True})] == ids[:1]
     assert_status(api.patch(url, headers=seller), 204)
     assert connection.order_notifications.count_documents({"read": True}) == 2
+
+
+def test_order_notice_uses_all_stored_thousandths(api, account):
+    _, farmer = account()
+    _, buyer = account(role="buyer")
+    listing = assert_status(api.post(f"{BASE}/listings", headers=farmer, json=listing_data(quantity="999999.999")), 201)
+    assert_status(submit(api, buyer, listing, quantity="999999.999"), 201)
+    assert "999999.999 kg" in notifications(api, farmer)[0]["message"]
+
+
+def test_listing_accepts_first_mpo_frame_and_rejects_decode_syntax_error(api, account, monkeypatch):
+    _, farmer = account()
+    file = BytesIO()
+    first = Image.new("RGB", (32, 16), "red")
+    first.save(file, format="MPO", save_all=True, append_images=[Image.new("RGB", (16, 16), "blue")])
+    data = listing_data(image=base64.b64encode(file.getvalue()).decode())
+    listing = assert_status(api.post(f"{BASE}/listings", headers=farmer, json=data), 201)
+    stored = connection.crop_listings.find_one({"_id": ObjectId(listing["id"])})
+    with Image.open(BytesIO(stored["image"])) as photo:
+        assert photo.size == (32, 16) and photo.getpixel((0, 0))[0] > 200
+
+    def damaged(*args, **kwargs):
+        raise SyntaxError("invalid image structure")
+
+    monkeypatch.setattr(supply_chain.Image, "open", damaged)
+    assert_status(api.post(f"{BASE}/listings", headers=farmer, json=data), 422)
 
 
 def test_mandi_prices_still_average_and_do_not_log_payload(api, account, monkeypatch, caplog):

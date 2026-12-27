@@ -7,12 +7,22 @@ from satellite import config, ndvi
 
 def test_earth_engine_is_initialized_once_and_uses_project(monkeypatch):
     calls = []
+    transports = []
     monkeypatch.setenv("EE_PROJECT_ID", "local-test")
     monkeypatch.setattr(config, "_initialized", False)
     monkeypatch.setattr(config.ee, "Initialize", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(config.ee.data, "setMaxRetries", lambda count: calls.append(count))
+
+    def transport(timeout):
+        transports.append(timeout)
+        return SimpleNamespace(request=lambda url: url)
+
+    monkeypatch.setattr(config.httplib2, "Http", transport)
     assert config.initialize_gee() is True
     assert config.initialize_gee() is True
-    assert calls == [{"project": "local-test"}]
+    assert len(calls) == 2 and calls[0] == 0 and calls[1]["project"] == "local-test"
+    assert calls[1]["http_transport"].request("stub") == "stub"
+    assert transports == [30]
 
 
 def test_earth_engine_failure_is_logged_and_unavailable(monkeypatch, caplog):
@@ -28,7 +38,7 @@ def test_earth_engine_failure_is_logged_and_unavailable(monkeypatch, caplog):
     for _ in range(2):
         assert ndvi.generate_ndvi(11, 77, "2026-01-01", area_m2=10000) is None
     # Every request retries, so a brief outage recovers without a restart.
-    assert calls == [{"project": "smart-agriculture-ai-503703"}] * 2
+    assert [call["project"] for call in calls] == ["smart-agriculture-ai-503703"] * 2
     assert "Earth Engine initialization failed" in caplog.text
 
 
@@ -66,6 +76,7 @@ def test_ee_geometry_is_polygon_or_area_matched_projected_square(monkeypatch):
 
 
 def test_ndvi_reduction_keeps_low_clear_pixels_and_builds_both_thumbnails(monkeypatch):
+    calls = []
     class Values:
         def __init__(self, levels):
             self.levels = levels
@@ -128,13 +139,15 @@ def test_ndvi_reduction_keeps_low_clear_pixels_and_builds_both_thumbnails(monkey
 
     class Collection:
         def filterBounds(self, roi):
-            assert roi == "farm"
+            calls.append(("bounds", roi))
             return self
 
         def filterDate(self, start, end):
+            calls.append(("dates", start, end))
             return self
 
         def filter(self, predicate):
+            calls.append(("filter", predicate))
             return self
 
         def size(self):
@@ -150,12 +163,20 @@ def test_ndvi_reduction_keeps_low_clear_pixels_and_builds_both_thumbnails(monkey
             return Image()
 
     monkeypatch.setattr(ndvi, "initialize_gee", lambda: True)
-    monkeypatch.setattr(ndvi, "farm_geometry", lambda *args: "farm")
+    def farm_geometry(*args):
+        calls.append(("geometry", *args))
+        return "farm"
+
+    monkeypatch.setattr(ndvi, "farm_geometry", farm_geometry)
     monkeypatch.setattr(ndvi, "ee", SimpleNamespace(
         Date=lambda value: value, ImageCollection=lambda name: Collection(),
         Filter=SimpleNamespace(lte=lambda *args: args), Reducer=SimpleNamespace(mean=lambda: "mean"),
     ))
     result = ndvi.generate_ndvi(11, 77, "2026-01-01", area_m2=10000)
+    assert calls == [
+        ("geometry", 11, 77, 10000, None), ("bounds", "farm"), ("dates", "2025-12-02", "2026-02-01"),
+        ("filter", ("CLOUDY_PIXEL_PERCENTAGE", 20)),
+    ]
     assert result["average_ndvi"] == pytest.approx(0.233)
     assert result["healthy_area"] == pytest.approx(33.33)
     assert result["satellite_image_url"] == "https://stub.invalid/rgb"

@@ -1,6 +1,8 @@
 from base64 import b64decode
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
+from threading import Barrier, Event
 
 import pytest
 import torch
@@ -100,6 +102,54 @@ def test_zero_weather_is_preserved(fake_service):
     assessment = response.json()["risk_assessment"]
     assert assessment["risk_level"] == "High"
     assert assessment["risk_factors"] == ["High humidity and cool temperature favor late blight"]
+
+
+@pytest.mark.parametrize("class_name", ["Tomato_Late_blight", "Tomato_Leaf_Mold"])
+def test_risk_advice_calls_for_confirmation_before_treatment(fake_service, class_name):
+    with fake_service([class_name]) as client:
+        recommendations = post_image(client).json()["risk_assessment"]["recommendations"]
+    confirmation = "Confirm the diagnosis with a local agriculture officer before treating"
+    assert confirmation in recommendations
+    if class_name == "Tomato_Late_blight":
+        assert recommendations[0] == confirmation
+    assert not any("immediate" in item.lower() or "emergency harvest" in item.lower()
+                   or item.lower().startswith("apply") for item in recommendations)
+
+
+@pytest.mark.parametrize("form", [
+    {"weather_humidity": "NaN"}, {"weather_temperature": "Infinity"},
+    {"weather_rainfall": "-Infinity"}, {"growth_stage": "seed\0ling"},
+])
+def test_prediction_rejects_invalid_form_values(fake_service, form):
+    with fake_service() as client:
+        assert post_image(client, **form).status_code == 422
+
+
+def test_prediction_capacity_limits_decoding_and_frees_slots(fake_service, monkeypatch):
+    entered = Barrier(3)
+    release = Event()
+    read_image = main.read_image
+
+    def held_decode(file):
+        entered.wait(timeout=10)
+        assert release.wait(timeout=10)
+        return read_image(file)
+
+    with fake_service() as client:
+        with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+            patch.setattr(main, "read_image", held_decode)
+            jobs = [pool.submit(post_image, client) for _ in range(2)]
+            try:
+                entered.wait(timeout=10)
+                busy = post_image(client)
+                assert busy.status_code == 503 and busy.headers["Retry-After"] == "1"
+                assert "busy" in busy.json()["detail"]
+            finally:
+                release.set()
+            assert all(job.result(timeout=10).status_code == 200 for job in jobs)
+        for _ in range(3):
+            assert post_image(client, b"damaged").status_code == 422
+        assert post_image(client).status_code == 200
 
 
 @pytest.mark.parametrize(("data", "status"), [

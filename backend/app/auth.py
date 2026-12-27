@@ -102,6 +102,8 @@ def local_test_login_enabled(request: Request) -> bool:
         return False
     if not _loopback(request.client.host) or not _loopback(request.url.hostname):
         return False
+    if any(name in {"forwarded", "x-real-ip"} or name.startswith("x-forwarded-") for name in request.headers):
+        return False
     origin = request.headers.get("origin")
     try:
         return origin is None or _loopback(urlsplit(origin).hostname)

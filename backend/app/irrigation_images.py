@@ -1,13 +1,12 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import jwt
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from fastapi.responses import FileResponse
 
 from irrigation import irrigation_service
-from .auth import JWT_ALGORITHM, _jwt_secret
 from .database.models import get_irrigation_report_by_date
+from .signed_images import PRIVATE_IMAGE_HEADERS, image_not_found, sign_image, verify_image
 
 
 router = APIRouter()
@@ -36,13 +35,9 @@ def report_with_image_links(report):
         value = satellite.get(field)
         satellite[field] = None
         if local_image_path(value):
-            token = jwt.encode(
-                {
-                    "aud": IMAGE_TOKEN_AUDIENCE, "purpose": IMAGE_TOKEN_AUDIENCE,
-                    "farm_id": report["farm_id"], "report_date": report["report_date"],
-                    "field": field, "iat": now, "exp": now + timedelta(hours=1),
-                },
-                _jwt_secret(), algorithm=JWT_ALGORITHM,
+            token = sign_image(
+                IMAGE_TOKEN_AUDIENCE, now, now + timedelta(hours=1), farm_id=report["farm_id"],
+                report_date=report["report_date"], field=field,
             )
             satellite[field] = f"/irrigation-images/{token}"
     return report
@@ -50,22 +45,15 @@ def report_with_image_links(report):
 
 @router.get("/irrigation-images/{token}")
 def irrigation_image(token: str):
-    try:
-        claims = jwt.decode(
-            token, _jwt_secret(), algorithms=[JWT_ALGORITHM], audience=IMAGE_TOKEN_AUDIENCE,
-            options={"require": ["aud", "exp", "purpose", "farm_id", "report_date", "field"]},
-        )
-    except jwt.PyJWTError as error:
-        raise HTTPException(status_code=404, detail="Image not found") from error
+    claims = verify_image(token, IMAGE_TOKEN_AUDIENCE, "farm_id", "report_date", "field")
     if (
-        claims["purpose"] != IMAGE_TOKEN_AUDIENCE
-        or not all(isinstance(claims[key], str) for key in ("farm_id", "report_date", "field"))
+        not all(isinstance(claims[key], str) for key in ("farm_id", "report_date", "field"))
         or claims["field"] not in irrigation_service.IMAGE_FILES
     ):
-        raise HTTPException(status_code=404, detail="Image not found")
+        raise image_not_found()
 
     report = get_irrigation_report_by_date(claims["farm_id"], claims["report_date"])
     path = local_image_path(((report or {}).get("satellite") or {}).get(claims["field"]))
     if path is None:
-        raise HTTPException(status_code=404, detail="Image not found")
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+        raise image_not_found()
+    return FileResponse(path, media_type="image/png", headers=PRIVATE_IMAGE_HEADERS)

@@ -48,7 +48,7 @@ Satellite data needs a Google account with Earth Engine access. Run `earthengine
 
 ### Test login without SMS
 
-Set `ENABLE_LOCAL_TEST_LOGIN=1` in `backend/.env.local` and restart the backend. It works only for requests from the same computer, so open the web app on `localhost`. Choose the role, enter the number and tap **Send OTP**. The code is `123456`.
+Set `ENABLE_LOCAL_TEST_LOGIN=1` in `backend/.env.local` and restart the backend. Open the web app on `localhost` and connect directly to the API without a forwarding proxy. Choose the role, enter the number and tap **Send OTP**. The code is `123456`.
 
 | Role | Test number |
 | --- | --- |
@@ -62,16 +62,17 @@ If your shell already exports another MongoDB URI, set `LOCAL_USE_ENV_DATABASE=1
 
 - Set `JWT_SECRET_KEY`, `MONGODB_URI`, `DATABASE_NAME`, `FAST2SMS_API_KEY`, `CORS_ALLOWED_ORIGINS` and `DISEASE_API_URL`. Leave `ENABLE_LOCAL_TEST_LOGIN` unset.
 - Serve the API over HTTPS. App release builds need `EXPO_PUBLIC_API_BASE_URL` set to that address.
+- Set Uvicorn's `FORWARDED_ALLOW_IPS` to the trusted proxy addresses. Configure the proxy to overwrite `X-Forwarded-For` with the actual client address so SMS limits use the right address. Apply request limits at the proxy too. The API accepts up to 15 MiB for equipment, 4 MiB for other JSON, and 10 MiB plus 64 KiB of multipart overhead for disease uploads. Set an SMS spending limit with the SMS provider.
 - Keep the disease service on a private network. It has no login of its own.
 - Deploy the backend and the app together when API responses change.
 
 ## How it works
 
-**Accounts.** Phone numbers are verified by SMS code. Each number has one role, farmer or buyer. The API reads the user and role from MongoDB on every protected request and checks ownership before private reads and writes.
+**Accounts.** Phone numbers are verified by SMS code. Each number has one role, farmer or buyer. Codes expire 10 minutes after sending. The API limits sends to five per phone and client address per hour, 15 per phone across addresses, and 30 per client address by default. The API reads the user and role from MongoDB on every protected request and checks ownership before private reads and writes.
 
 **Crop recommendation.** Returns the model's own answer and its confidence.
 
-**Irrigation.** Combines Sentinel-2 images, weather and the crop's stage. If a source is missing, the report says so and gives no advice. Reports go at most 15 days ahead, and bulk requests cover at most 31 days.
+**Irrigation.** Combines Sentinel-2 images, weather and the crop's stage. If a source is missing, the report says so and gives no advice. Report dates use India time and go at most 15 days ahead. Bulk requests cover at most 31 days.
 
 **Price forecast.** Covers tomato, potato and pepper for Coimbatore district as a whole. The forecast is the mean of the last 7 days, which beat the previous XGBoost model on a 12-month holdout. Each answer includes its date, its typical error and whether the data is out of date.
 
@@ -79,7 +80,9 @@ If your shell already exports another MongoDB URI, set `LOCAL_USE_ENV_DATABASE=1
 
 **Orders.** Pending → Accepted → Processing → Completed. Placing an order reserves stock, and rejecting or cancelling returns it. Farmers can cancel accepted and processing orders. There is no payment processing.
 
-**Equipment.** Available → Requested → Lent, then back to Available on return. A borrower asks, and the owner approves or declines.
+**Equipment.** Available → Requested → Lent. A borrower asks, and the owner approves or declines. A late loan stays lent and is marked overdue until the owner records its return. Returned equipment becomes expired if its listing has ended and available if time remains.
+
+**Photos.** Chat and equipment photos use signed links that expire after one to two hours. Equipment lists return 50 items per page.
 
 With the backend running locally, the full endpoint list is at `http://127.0.0.1:8000/docs`.
 

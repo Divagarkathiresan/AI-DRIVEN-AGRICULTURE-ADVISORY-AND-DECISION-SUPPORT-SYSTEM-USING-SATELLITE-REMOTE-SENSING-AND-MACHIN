@@ -1,8 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+import jwt
 from bson import ObjectId
 
+from app import media
+from app.auth import _jwt_secret
 from app.database import connection
 from test_supply_chain import listing_data
 
@@ -101,7 +104,9 @@ def test_decline_cancel_revoke_and_expire_preserve_legacy_statuses(api, account)
             "status": status, "end_at": past, "requested_by": borrower_id, "lent_to": borrower_id,
         }})
     assert api.get(f"{BASE}/available", headers=borrower).json()["items"] == []
-    assert api.get(f"{BASE}/lent-to-me", headers=borrower).json()["items"] == []
+    loans = api.get(f"{BASE}/lent-to-me", headers=borrower).json()["items"]
+    assert len(loans) == 1 and loans[0]["overdue"] and loans[0]["lent_to"]["id"] == borrower_id
+    assert api.patch(f"{BASE}/{loans[0]['id']}/return", headers=owner).json()["status"] == "expired"
     statuses = [row["status"] for row in api.get(BASE, headers=owner).json()["items"]]
     assert sorted(statuses) == ["expired", "expired", "expired", "revoked"]
 
@@ -111,3 +116,58 @@ def test_decline_cancel_revoke_and_expire_preserve_legacy_statuses(api, account)
     }})
     assert api.get(f"{BASE}/lent-to-me", headers=borrower).json()["items"][0]["id"] == old_lent
     assert api.patch(f"{BASE}/{old_lent}/return", headers=owner).json()["status"] == "available"
+
+    old_expired = create(api, owner)
+    key = {"_id": ObjectId(old_expired)}
+    connection.equipment_listings.update_one(key, {"$set": {"status": "expired", "active": False, "end_at": past}})
+    assert api.get(f"{BASE}/{old_expired}", headers=owner).json()["status"] == "expired"
+    connection.equipment_listings.update_one(key, {"$set": {"lent_to": borrower_id}})
+    assert api.get(f"{BASE}/{old_expired}", headers=borrower).json()["overdue"] is True
+    assert api.delete(BASE, headers=owner).json()["skipped"] == 1
+
+
+def test_equipment_paging_signed_legacy_photos_and_projections(api, account, monkeypatch):
+    owner_id, owner = account()
+    _, borrower = account()
+    now = datetime.now(timezone.utc)
+    hour = now.replace(minute=0, second=0, microsecond=0)
+
+    class Clock(datetime):
+        minute = 0
+
+        @classmethod
+        def now(cls, tz):
+            return (hour + timedelta(minutes=cls.minute)).astimezone(tz)
+
+    monkeypatch.setattr(media, "datetime", Clock)
+    template = {"farmer_id": owner_id, "equipment_type": "Tractor", "images": [b"first", b"second"],
+                "price_minor": 100, "rental_unit": "day", "location": "Coimbatore", "active": True,
+                "end_at": now + timedelta(days=1), "created_at": now, "updated_at": now}
+    connection.equipment_listings.insert_many([template.copy() for _ in range(51)])
+    find = connection.equipment_listings.find
+
+    def projected(query, projection=None, **kwargs):
+        assert projection and "images" not in projection and "image_count" in projection
+        return find(query, projection, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(connection.equipment_listings, "find", projected)
+        first = api.get(BASE, headers=owner).json()
+        second = api.get(BASE, headers=owner, params={"page": 2}).json()
+        available = api.get(f"{BASE}/available", headers=borrower).json()
+        assert api.get(f"{BASE}/lent-to-me", headers=borrower, params={"page": 2}).json() == {"items": [], "has_more": False}
+    assert len(first["items"]) == 50 and first["has_more"]
+    assert len(second["items"]) == 1 and not second["has_more"]
+    assert first["items"][0]["images"] == available["items"][0]["images"]
+    assert api.get(BASE, headers=owner, params={"page": 0}).status_code == 422
+    item = second["items"][0]
+    Clock.minute = 59
+    detail = api.get(f"{BASE}/{item['id']}", headers=borrower).json()
+    assert detail["images"] == item["images"]
+    assert [api.get(url).content for url in detail["images"]] == [b"first", b"second"]
+    claims = jwt.decode(detail["images"][0].split("/")[-1], _jwt_secret(), algorithms=["HS256"], audience="media")
+    assert claims["iat"] == int(hour.timestamp()) and claims["exp"] == int((hour + timedelta(hours=2)).timestamp())
+    expired = jwt.encode({**claims, "exp": claims["iat"]}, _jwt_secret(), algorithm="HS256")
+    assert api.get(f"/media/{expired}").status_code == 404
+    assert api.delete(BASE, headers=owner).json() == {"deleted": 51, "skipped": 0}
+    assert api.get(detail["images"][0]).status_code == 404

@@ -3,21 +3,21 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, FiniteFloat, Field
 
 
 class Weather(BaseModel):
-    temperature: Optional[float] = None
-    humidity: Optional[float] = None
-    rainfall: Optional[float] = None
-    wind_speed: Optional[float] = None
-    rain_probability: Optional[float] = None
+    temperature: Optional[FiniteFloat] = None
+    humidity: Optional[FiniteFloat] = None
+    rainfall: Optional[FiniteFloat] = None
+    wind_speed: Optional[FiniteFloat] = None
+    rain_probability: Optional[FiniteFloat] = None
 
 
 class Satellite(BaseModel):
-    average_ndvi: Optional[float] = None
+    average_ndvi: Optional[FiniteFloat] = None
     health_score: Optional[int] = None
-    healthy_area: Optional[float] = None
+    healthy_area: Optional[FiniteFloat] = None
     status: str
     satellite_image_url: Optional[str] = None
     ndvi_image_url: Optional[str] = None
@@ -31,10 +31,10 @@ class SoilMoisture(BaseModel):
 
 class WaterRequirement(BaseModel):
     crop: str
-    farm_area: float
+    farm_area: FiniteFloat
     unit: str
-    water_requirement_mm_per_day: float
-    water_required_liters: float
+    water_requirement_mm_per_day: FiniteFloat
+    water_required_liters: FiniteFloat
 
 
 class Recommendation(BaseModel):
@@ -43,8 +43,8 @@ class Recommendation(BaseModel):
     best_irrigation_time: Optional[str] = None
     soil_moisture_level: str
     soil_moisture_score: Optional[int] = None
-    estimated_water_required_liters: Optional[float] = None
-    estimated_water_saved_liters: Optional[float] = None
+    estimated_water_required_liters: Optional[FiniteFloat] = None
+    estimated_water_saved_liters: Optional[FiniteFloat] = None
     generated_at: datetime
 
 

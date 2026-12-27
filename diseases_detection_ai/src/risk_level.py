@@ -38,7 +38,7 @@ class RiskLevelCalculator:
             "risk_factors": weather_factors + stage_factors,
             "risk_multiplier": multiplier,
             "assessment_timestamp": datetime.now(timezone.utc).isoformat(),
-            "recommendations": self._get_risk_recommendations(risk, predicted_class),
+            "recommendations": self._get_risk_recommendations(risk),
         }
 
     def _assess_weather_risk(self, predicted_class: str, weather_data: Dict) -> Tuple[float, List[str]]:
@@ -119,23 +119,20 @@ class RiskLevelCalculator:
         
         return risk_levels[new_index]
     
-    def _get_risk_recommendations(self, risk_level: str, predicted_class: str) -> List[str]:
+    def _get_risk_recommendations(self, risk_level: str) -> List[str]:
         """Get recommendations based on risk level"""
         recommendations = []
         
         if risk_level == 'High':
             recommendations.extend([
-                "🚨 IMMEDIATE ACTION REQUIRED",
-                "Apply appropriate treatment immediately",
+                "Confirm the diagnosis with a local agriculture officer before treating",
                 "Monitor field daily for disease spread",
-                "Consider emergency harvest if disease is severe",
-                "Consult agricultural extension services"
             ])
         
         elif risk_level == 'Medium':
             recommendations.extend([
                 "⚠️ MONITOR CLOSELY",
-                "Apply preventive treatments",
+                "Confirm the diagnosis with a local agriculture officer before treating",
                 "Increase monitoring frequency",
                 "Prepare for potential treatment application",
                 "Check weather forecasts for favorable disease conditions"
@@ -149,6 +146,4 @@ class RiskLevelCalculator:
                 "Keep treatment options ready"
             ])
         
-        if 'healthy' not in predicted_class.lower():
-            recommendations.extend(self.disease_info[predicted_class]['solutions'][:3])
         return recommendations

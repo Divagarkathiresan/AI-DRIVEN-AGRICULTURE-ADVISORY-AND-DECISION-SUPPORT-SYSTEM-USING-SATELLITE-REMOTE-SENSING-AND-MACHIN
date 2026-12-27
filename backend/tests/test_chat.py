@@ -81,14 +81,64 @@ def test_chat_client_id_is_idempotent_and_photos_are_normalized(api, account):
     assert responses[1].json()["id"] == result["id"]
     assert api.post(url, headers=first, json={"text": "retry", "client_id": client_id}).json()["id"] == result["id"]
     assert result["media"]["mime_type"] == "image/jpeg"
-    normalized = result["media"]["url"].removeprefix("data:image/jpeg;base64,")
-    with Image.open(BytesIO(base64.b64decode(normalized))) as image:
+    photo_url = result["media"]["url"]
+    assert photo_url.startswith("/media/")
+    photo = api.get(photo_url)
+    assert photo.headers["cache-control"].startswith("private")
+    assert photo.headers["x-content-type-options"] == "nosniff"
+    with Image.open(BytesIO(photo.content)) as image:
         assert image.format == "JPEG" and image.size == (1200, 800)
     assert api.get("/conversations/unread-count", headers=second).json() == {"count": 1}
     assert api.post(url, headers=second, json={"text": "separate sender", "client_id": client_id}).json()["id"] != result["id"]
     assert api.post(url, headers=first, json={"text": "hello", "client_id": "bad"}).status_code == 422
     assert api.post(url, headers=first, json={"media": {**media, "data": "AAAA"}}).status_code == 422
     assert api.post(url, headers=first, json={"media": {**media, "data": "A" * (3 * 1024 * 1024)}}).status_code == 422
+
+
+def test_chat_lists_legacy_photos_without_fetching_bytes(api, account, monkeypatch):
+    _, first = account("Sender")
+    receiver, second = account("Receiver")
+    cid = direct(api, first, receiver).json()["id"]
+    messages = f"/conversations/{cid}/messages"
+    image = base64.b64encode(b"legacy encoded photo").decode()
+    record = {"conversation_id": cid, "sender_id": receiver, "sender_name": "Receiver",
+              "created_at": datetime.now(timezone.utc),
+              "media": {"mime_type": "image/jpeg", "file_name": "old.jpg", "data": image}}
+    identifier = connection.chat_messages.insert_one(record).inserted_id
+    find = connection.chat_messages.find
+
+    def projected(query, projection):
+        assert projection["media.data"] == 0
+        return find(query, projection)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(connection.chat_messages, "find", projected)
+        photo_url = api.get(messages, headers=first).json()["messages"][0]["media"]["url"]
+        assert api.get(messages, headers=second).json()["messages"][0]["media"]["url"] == photo_url
+    token = photo_url.split("/")[-1]
+    assert api.get(photo_url).content == b"legacy encoded photo"
+    assert api.get("/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    assert api.get(f"/media/{first['Authorization'].split()[-1]}").status_code == 404
+    assert api.get(f"/irrigation-images/{token}").status_code == 404
+    connection.chat_messages.delete_one({"_id": identifier})
+    assert api.get(photo_url).status_code == 404
+
+
+def test_leave_group_clears_unread_and_allows_last_member_to_leave(api, account):
+    _, owner = account()
+    member, other = account()
+    _, outsider = account()
+    group = api.post("/conversations/group", headers=owner, json={"name": "Growers", "participant_ids": [member]}).json()["id"]
+    url = f"/conversations/{group}"
+    api.post(f"{url}/messages", headers=owner, json={"text": "Hello"})
+    assert api.get("/conversations/unread-count", headers=other).json() == {"count": 1}
+    assert api.post(f"{url}/leave", headers=outsider).status_code == 404
+    assert api.post(f"{url}/leave", headers=other).status_code == 204
+    assert api.get(f"{url}/messages", headers=other).status_code == 404
+    assert api.get("/conversations/unread-count", headers=other).json() == {"count": 0}
+    assert api.post(f"{url}/leave", headers=owner).status_code == 204
+    direct_id = direct(api, owner, member).json()["id"]
+    assert api.post(f"/conversations/{direct_id}/leave", headers=owner).status_code == 422
 
 
 def test_blocks_prevent_chat_creation_and_direct_sends_in_both_directions(api, account):

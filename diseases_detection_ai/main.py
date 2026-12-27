@@ -5,6 +5,7 @@ import os
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
+from threading import BoundedSemaphore
 
 import torch
 from fastapi import APIRouter, FastAPI, File, Form, Request, UploadFile
@@ -12,6 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from PIL import Image, UnidentifiedImageError
+from pydantic import FiniteFloat
 from starlette.exceptions import HTTPException
 
 from src.dataset import get_transforms
@@ -32,6 +34,7 @@ RELIABILITY_NOTICE = (
     "Confirm with a local agriculture officer before treating your crop."
 )
 TRANSFORM = get_transforms("test")
+prediction_slots = BoundedSemaphore(2)
 
 
 def load_service(checkpoint_path):
@@ -137,12 +140,24 @@ def predict_disease(
     request: Request,
     file: UploadFile = File(...),
     include_explanation: bool = Form(True),
-    weather_humidity: float | None = Form(None),
-    weather_temperature: float | None = Form(None),
-    weather_rainfall: float | None = Form(None),
+    weather_humidity: FiniteFloat | None = Form(None),
+    weather_temperature: FiniteFloat | None = Form(None),
+    weather_rainfall: FiniteFloat | None = Form(None),
     growth_stage: str | None = Form(None),
 ):
-    model, class_names, risk, device = request.app.state.service
+    if any("\0" in value for value in (growth_stage or "", file.filename or "")):
+        raise HTTPException(422, "Null characters are not allowed")
+    if not prediction_slots.acquire(timeout=0.25):
+        raise HTTPException(503, "Disease detection is busy. Try again shortly.", headers={"Retry-After": "1"})
+    try:
+        weather = {"humidity": weather_humidity, "temperature": weather_temperature, "rainfall": weather_rainfall}
+        return run_prediction(request.app.state.service, file, include_explanation, weather, growth_stage)
+    finally:
+        prediction_slots.release()
+
+
+def run_prediction(service, file, include_explanation, weather, growth_stage):
+    model, class_names, risk, device = service
     image = read_image(file)
     try:
         input_tensor = TRANSFORM(image).unsqueeze(0).to(device)
@@ -164,7 +179,6 @@ def predict_disease(
         confidence = confidence.item()
         predicted_class = class_names[index.item()]
         disease = risk.disease_info[predicted_class]
-        weather = {"humidity": weather_humidity, "temperature": weather_temperature, "rainfall": weather_rainfall}
         assessment = risk.calculate_enhanced_risk(predicted_class, confidence, weather, growth_stage)
         response = {
             "status": "ok",

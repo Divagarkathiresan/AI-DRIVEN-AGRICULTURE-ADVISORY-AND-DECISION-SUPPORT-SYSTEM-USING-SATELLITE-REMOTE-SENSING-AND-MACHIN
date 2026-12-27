@@ -2,7 +2,8 @@ import logging
 import os
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
-from typing import Optional
+from threading import BoundedSemaphore
+from typing import Annotated, Optional
 
 import pandas as pd
 import requests
@@ -10,6 +11,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from PIL import Image, UnidentifiedImageError
+from pydantic import FiniteFloat
 
 from irrigation.irrigation_service import IMAGE_FILES, IrrigationService
 from irrigation.weather import has_required_weather
@@ -22,6 +24,7 @@ from .database.models import (
     save_carbon_report, save_irrigation_report, save_prediction,
 )
 from .farm_schema import Farm
+from .india_date import INDIA, today
 from .irrigation_images import report_with_image_links
 from .irrigation_report_schema import IrrigationReport
 from .market_features import build_features, daily_prices
@@ -30,6 +33,7 @@ from .schemas import CropInput, MarketPriceRequest
 
 
 router = APIRouter()
+report_slots = BoundedSemaphore(4)
 logger = logging.getLogger(__name__)
 
 # Crop lifecycle definitions used to determine the current crop stage from crop_day
@@ -102,7 +106,7 @@ def owned_farm(farm_id: str, user: CurrentUser) -> dict:
 
 
 def validate_report_date(report_date: date):
-    if report_date > date.today() + timedelta(days=15):
+    if report_date > today() + timedelta(days=15):
         raise HTTPException(status_code=422, detail="Report date must be within the next 15 days")
 
 
@@ -114,7 +118,11 @@ def add_crop_stage(report: dict, farm: dict, report_date: date):
         except ValueError:
             return
     if isinstance(planting, datetime):
-        crop_day = max(1, (report_date - planting.date()).days + 1)
+        planting = (planting if planting.tzinfo else planting.replace(tzinfo=timezone.utc)).astimezone(INDIA)
+        crop_day = (report_date - planting.date()).days + 1
+        if crop_day < 1:
+            report.update(crop_day=None, crop_stage=None)
+            return
         report["crop_day"] = crop_day
         report["crop_stage"] = compute_crop_stage(farm.get("crop_name"), crop_day)
 
@@ -127,7 +135,7 @@ def report_needs_refresh(report: dict, report_date: date):
         or (report.get("satellite") or {}).get("average_ndvi") is None
     ):
         return True
-    if report_date < date.today():
+    if report_date < today():
         return False
     created = report.get("created_at")
     if isinstance(created, str):
@@ -139,7 +147,7 @@ def report_needs_refresh(report: dict, report_date: date):
         return True
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
-    return created.astimezone().date() < date.today()
+    return created.astimezone(INDIA).date() < today()
 
 
 def _generate_plan_for_date(farm: dict, report_date: date, report: dict | None = None):
@@ -147,11 +155,16 @@ def _generate_plan_for_date(farm: dict, report_date: date, report: dict | None =
     if report is None:
         report = get_irrigation_report_by_date(farm_id, report_date.isoformat())
     if report is None or report_needs_refresh(report, report_date):
-        data = IrrigationService.generate_irrigation_plan(farm_id, farm, report_date.isoformat())
-        add_crop_stage(data, farm, report_date)
-        report = IrrigationReport(**data).model_dump()
-        if report["recommendation"]["irrigation_status"] != "Unavailable":
-            save_irrigation_report(report)
+        if not report_slots.acquire(blocking=False):
+            raise HTTPException(503, "Irrigation report generation is busy. Try again shortly.", headers={"Retry-After": "5"})
+        try:
+            data = IrrigationService.generate_irrigation_plan(farm_id, farm, report_date.isoformat())
+            add_crop_stage(data, farm, report_date)
+            report = IrrigationReport(**data).model_dump()
+            if report["recommendation"]["irrigation_status"] != "Unavailable":
+                save_irrigation_report(report)
+        finally:
+            report_slots.release()
     else:
         report.pop("_id", None)
         add_crop_stage(report, farm, report_date)
@@ -161,7 +174,7 @@ def _generate_plan_for_date(farm: dict, report_date: date, report: dict | None =
 @router.get("/farm/{farm_id}/irrigation/report", response_model=IrrigationReport)
 def get_irrigation_report(
     farm_id: str,
-    report_date: date = Query(default_factory=date.today),
+    report_date: date = Query(default_factory=today),
     current_user: CurrentUser = Depends(require_farmer),
 ):
     farm = owned_farm(farm_id, current_user)
@@ -175,7 +188,7 @@ def get_irrigation_report(
 @router.get("/farm/{farm_id}/irrigation", response_model=IrrigationReport)
 def get_irrigation_plan(
     farm_id: str,
-    report_date: date = Query(default_factory=date.today),
+    report_date: date = Query(default_factory=today),
     current_user: CurrentUser = Depends(require_farmer),
 ):
     farm = owned_farm(farm_id, current_user)
@@ -203,6 +216,8 @@ def get_irrigation_plan_bulk(
         try:
             report = _generate_plan_for_date(farm, current_date)
             results.append({"date": current_date.isoformat(), "status": "success", "report": report})
+        except HTTPException:
+            raise
         except Exception:
             logger.exception("Could not generate an irrigation report")
             results.append({"date": current_date.isoformat(), "status": "error", "detail": "Could not generate report"})
@@ -270,6 +285,12 @@ def predict_crop(data: CropInput, current_user: CurrentUser = Depends(require_fa
 def get_farm_irrigation_reports(farm_id: str, current_user: CurrentUser = Depends(require_farmer)):
     farm = owned_farm(farm_id, current_user)
     reports = get_irrigation_reports_by_farm(str(farm["_id"]))
+    for report in reports:
+        try:
+            report_date = date.fromisoformat(report["report_date"])
+        except (ValueError, TypeError):
+            continue
+        add_crop_stage(report, farm, report_date)
     return {"reports": [report_with_image_links(report) for report in reports]}
 
 
@@ -282,7 +303,7 @@ def get_user_farms(current_user: CurrentUser = Depends(require_farmer)):
 def add_farm(
     data: Farm,
     current_user: CurrentUser = Depends(require_farmer),
-    idempotency_key: str | None = Header(default=None),
+    idempotency_key: Annotated[str | None, Header(pattern=r"^[A-Za-z0-9_-]{16,80}$")] = None,
 ):
     farm = data.model_dump()
     farm["user_id"] = current_user.user_id
@@ -318,6 +339,12 @@ class DiseaseUploadRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def bounded_upload(request: Request):
+            try:
+                declared_length = int(request.headers.get("content-length", 0))
+            except ValueError as error:
+                raise HTTPException(400, "Invalid Content-Length") from error
+            if declared_length > MAX_DISEASE_IMAGE_BYTES + 64 * 1024:
+                raise HTTPException(status_code=413, detail="Image must be no larger than 10 MB")
             received = 0
 
             async def receive():
@@ -342,12 +369,14 @@ disease_router = APIRouter(route_class=DiseaseUploadRoute)
 def predict_disease(
     file: UploadFile = File(...),
     include_explanation: bool = Form(True),
-    weather_humidity: Optional[float] = Form(None),
-    weather_temperature: Optional[float] = Form(None),
-    weather_rainfall: Optional[float] = Form(None),
+    weather_humidity: Optional[FiniteFloat] = Form(None),
+    weather_temperature: Optional[FiniteFloat] = Form(None),
+    weather_rainfall: Optional[FiniteFloat] = Form(None),
     growth_stage: Optional[str] = Form(None),
     current_user: CurrentUser = Depends(require_farmer),
 ):
+    if any("\0" in value for value in (growth_stage or "", file.filename or "")):
+        raise HTTPException(422, "Null characters are not allowed")
     file_bytes = file.file.read(MAX_DISEASE_IMAGE_BYTES + 1)
     if len(file_bytes) > MAX_DISEASE_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="Image must be no larger than 10 MB")
@@ -371,6 +400,8 @@ def predict_disease(
             data={key: str(value) for key, value in fields.items() if value is not None}, timeout=60,
         )
         if response.status_code == 503:
+            if retry_after := getattr(response, "headers", {}).get("Retry-After"):
+                raise HTTPException(503, "Disease detection is busy. Try again shortly.", headers={"Retry-After": retry_after})
             raise HTTPException(status_code=503, detail="Disease detection model is unavailable")
         if response.status_code in (400, 413, 422):
             raise HTTPException(status_code=response.status_code, detail="Disease detection could not process this image")
@@ -426,9 +457,9 @@ def predict_market_price(
         "scope": "Coimbatore district, all varieties",
         "unit": "INR/quintal",
         "current_price": float(prices.iloc[-1]),
-        "predicted_price": round(predict_price(data.crop, features), 2),
+        "predicted_price": round(predict_price(features), 2),
         "prediction_date": prediction_date.isoformat(),
         "data_as_of": data_as_of.isoformat(),
-        "is_stale": (datetime.now(timezone.utc).date() - data_as_of).days > 7,
+        "is_stale": (today() - data_as_of).days > 7,
         "typical_error_percent": errors[data.crop],
     }

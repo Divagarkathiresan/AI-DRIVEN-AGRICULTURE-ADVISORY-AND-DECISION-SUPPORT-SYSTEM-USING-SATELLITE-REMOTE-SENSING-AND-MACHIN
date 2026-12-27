@@ -96,3 +96,15 @@ def test_market_staleness_boundary(api, account):
     result = api.post("/market/predict", headers=farmer, json={"crop": "Pepper"})
     assert result.status_code == 200, result.text
     assert result.json()["is_stale"] is False
+
+
+def test_imported_prices_feed_the_forecast(api, account):
+    from import_market_prices import read_prices
+
+    _, farmer = account()
+    connection.market_prices_collection.insert_many(read_prices())
+    for crop in ("Tomato", "Potato", "Pepper"):
+        response = api.post("/market/predict", headers=farmer, json={"crop": crop})
+        assert response.status_code == 200, response.text
+        assert response.json()["data_as_of"] == "2026-06-23"
+        assert response.json()["is_stale"] is True

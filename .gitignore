@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Secrets
+.env
+.env.local
+
+# Local data and generated files
+/mongo-data/
+/backend/output/
+/diseases_detection_ai/data/processed/train/
+/diseases_detection_ai/data/processed/val/
+/diseases_detection_ai/data/processed/test/
+
+# Editors and macOS
+/.idea/
+/.vscode/
+.DS_Store

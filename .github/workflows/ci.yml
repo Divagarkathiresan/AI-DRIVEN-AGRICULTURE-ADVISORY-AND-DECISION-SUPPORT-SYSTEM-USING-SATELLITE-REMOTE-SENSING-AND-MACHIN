@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            backend/app
+            backend/irrigation
+            backend/satellite
+            backend/saved_models
+            backend/tests
+            ml/datasets
+            ml/training
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Start a MongoDB replica set
+        run: |
+          docker run -d --name mongo -p 127.0.0.1:27018:27018 mongo:8 --replSet agriculture --port 27018 --bind_ip_all
+          for attempt in $(seq 30); do
+            docker exec mongo mongosh --quiet --port 27018 --eval 'db.adminCommand("ping")' && break
+            sleep 1
+          done
+          docker exec mongo mongosh --quiet --port 27018 --eval 'rs.initiate({_id: "agriculture", members: [{_id: 0, host: "localhost:27018"}]})'
+          for attempt in $(seq 30); do
+            docker exec mongo mongosh --quiet --port 27018 --eval 'if (!db.hello().isWritablePrimary) quit(1)' && exit 0
+            sleep 1
+          done
+          exit 1
+      - run: pip install -r backend/requirements-dev.txt
+      - run: python -m pytest -q backend/tests
+        env:
+          PYTHONPATH: backend
+          SUPPLY_TEST_MONGODB_URI: mongodb://localhost:27018/?replicaSet=agriculture
+
+  disease-service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: diseases_detection_ai
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            diseases_detection_ai/knowledge_base
+            diseases_detection_ai/scripts
+            diseases_detection_ai/src
+            diseases_detection_ai/tests
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: diseases_detection_ai/requirements*.txt
+      - run: pip install "torch>=2.6,<3" "torchvision>=0.21,<1" --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements-dev.txt
+      # The real checkpoint test needs the 100 MB Git LFS file, so it runs locally only.
+      - run: python -m pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: frontend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx eslint src
+      - run: npm test
+      - run: npx expo export --platform web
+        env:
+          EXPO_NO_TELEMETRY: 1
+          EXPO_PUBLIC_API_BASE_URL: https://api.example.invalid

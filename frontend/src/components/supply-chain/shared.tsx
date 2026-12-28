@@ -2,22 +2,16 @@ import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
-import { AppButton, Card, SectionHeader } from "@/components/ui";
+import { AppButton, Card, RefreshNote, SectionHeader } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { changeOrderStatus, getOrders, type OrderStatus } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
+import { confirmAction } from "@/utils/confirm";
+import { formatDateTime, formatPrice, formatQuantity, orderActions, orderStatusLabels } from "./logic";
 
 export const supplyQuery = (userId: string) => ["supply-chain", userId];
-export const formatPrice = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format;
-
-export function parseAmount(value: string, places: number) {
-  const trimmed = value.trim();
-  if (!new RegExp(`^\\d+(\\.\\d{1,${places}})?$`).test(trimmed)) return NaN;
-  const amount = Number(trimmed);
-  return amount <= 1_000_000 ? amount : NaN;
-}
-
+export const notificationsKey = (userId: string, page = 1) => [...supplyQuery(userId), "notifications", page];
 export const supplyStyles = StyleSheet.create({
   card: { gap: 12 },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
@@ -29,24 +23,24 @@ export const supplyStyles = StyleSheet.create({
 
 export function ChoiceRow<T extends string>({ value, options, onChange }: {
   value: T;
-  options: { value: T; label: string }[];
+  options: readonly { value: T; label: string }[];
   onChange: (value: T) => void;
 }) {
   return (
-    <View style={supplyStyles.row}>
+    <View style={supplyStyles.row} accessibilityRole="radiogroup">
       {options.map((option) => (
-        <AppButton key={option.value} title={option.label} variant={value === option.value ? "primary" : "secondary"}
+        <AppButton key={option.value} title={option.label} variant={value === option.value ? "primary" : "secondary"} checked={value === option.value}
           onPress={() => onChange(option.value)} />
       ))}
     </View>
   );
 }
 
-export function LoadState({ loading, error, retry, children }: {
-  loading: boolean; error: Error | null; retry: () => void; children: ReactNode;
+export function LoadState({ loading, hasData, error, retry, children }: {
+  loading: boolean; hasData: boolean; error: Error | null; retry: () => void; children: ReactNode;
 }) {
-  if (loading) return <ActivityIndicator color={palette.primary} accessibilityLabel="Loading" />;
-  if (error) {
+  if (loading && !hasData) return <ActivityIndicator color={palette.primary} accessibilityLabel="Loading" />;
+  if (error && !hasData) {
     return (
       <Card style={supplyStyles.card}>
         <Text accessibilityRole="alert" style={supplyStyles.error}>{error.message}</Text>
@@ -54,7 +48,7 @@ export function LoadState({ loading, error, retry, children }: {
       </Card>
     );
   }
-  return <>{children}</>;
+  return <>{error && <RefreshNote>Could not refresh. Showing the last loaded data.</RefreshNote>}{children}</>;
 }
 
 export function PageControls({ page, more, setPage }: { page: number; more?: boolean; setPage: (page: number) => void }) {
@@ -68,12 +62,6 @@ export function PageControls({ page, more, setPage }: { page: number; more?: boo
   );
 }
 
-const farmerActions: Partial<Record<OrderStatus, { label: string; status: OrderStatus }[]>> = {
-  Pending: [{ label: "Accept", status: "Accepted" }, { label: "Reject", status: "Rejected" }],
-  Accepted: [{ label: "Start processing", status: "Processing" }],
-  Processing: [{ label: "Complete order", status: "Completed" }],
-};
-
 export function OrderList({ farmer, history }: { farmer: boolean; history: boolean }) {
   const userId = useAppStore((state) => state.auth.userId);
   const [page, setPage] = useState(1);
@@ -85,8 +73,20 @@ export function OrderList({ farmer, history }: { farmer: boolean; history: boole
     refetchInterval: history ? false : 20_000,
   });
   const change = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: OrderStatus }) => changeOrderStatus(id, status),
-    onSuccess: (order) => toast.show(`Order updated to ${order.status}.`, "success"),
+    mutationFn: async ({ id, status, label }: { id: string; status: OrderStatus; label: string }) => {
+      if (status === "Rejected" || status === "Cancelled") {
+        const confirmed = await confirmAction({
+          title: `${label}?`,
+          message: "The other party will be notified of the order change.",
+          confirmLabel: label,
+        });
+        if (!confirmed) return;
+      }
+      return changeOrderStatus(id, status);
+    },
+    onSuccess: (order) => {
+      if (order) toast.show(`Order status: ${orderStatusLabels[order.status]}.`, "success");
+    },
     onError: (error) => toast.show(error.message, "error"),
     onSettled: () => queryClient.invalidateQueries({ queryKey: supplyQuery(userId) }),
   });
@@ -94,33 +94,32 @@ export function OrderList({ farmer, history }: { farmer: boolean; history: boole
   return (
     <>
       <SectionHeader title={history ? (farmer ? "Sales and order history" : "Purchase history") : (farmer ? "Incoming orders" : "Track orders")} />
-      <LoadState loading={orders.isPending} error={orders.error} retry={() => orders.refetch()}>
+      <LoadState loading={orders.isPending} hasData={orders.data !== undefined} error={orders.error} retry={() => orders.refetch()}>
         <AppButton title="Refresh orders" variant="secondary" loading={orders.isFetching} onPress={() => orders.refetch()} />
         {orders.data?.items.length === 0 && <Text style={supplyStyles.info}>{history ? "No finished orders yet." : "No active orders."}</Text>}
         {orders.data?.items.map((order) => {
           const person = farmer ? order.buyer : order.farmer;
-          const actions = farmer ? farmerActions[order.status] : order.status === "Pending"
-            ? [{ label: "Cancel order", status: "Cancelled" as const }] : [];
+          const actions = orderActions(order.status, farmer);
           return (
             <Card key={order.id} style={supplyStyles.card}>
               <SectionHeader title={`${order.crop_name} · ${order.variety}`} caption={`Order ${order.id}`} />
-              <Text style={supplyStyles.strong}>{order.status} · {formatPrice(order.total_price)}</Text>
+              <Text style={supplyStyles.strong}>{orderStatusLabels[order.status]} · {formatPrice(order.total_price)}</Text>
               <Text style={supplyStyles.info}>
-                {order.quantity} {order.unit} × {formatPrice(order.unit_price)} · {order.location}
+                {formatQuantity(order.quantity)} {order.unit} × {formatPrice(order.unit_price)} · {order.location}
               </Text>
               <Text style={supplyStyles.info}>
-                {farmer ? "Buyer" : "Farmer"} · {[person.name, person.phone, person.location].filter(Boolean).join(" · ")}
+                {farmer ? "Buyer" : "Farmer"} · {[person.name, person.phone, person.location].filter(Boolean).join(" · ") || "Contact details unavailable"}
               </Text>
               {farmer && <Text style={supplyStyles.info}>Delivery address · {order.delivery_address}</Text>}
               {order.history.map((event) => (
                 <Text key={event.status} style={supplyStyles.info}>
-                  {event.status} · {new Date(event.at).toLocaleString()}
+                  {orderStatusLabels[event.status]} · {formatDateTime(event.at)}
                 </Text>
               ))}
               <View style={supplyStyles.row}>
-                {actions?.map((action) => (
+                {actions.map((action) => (
                   <AppButton key={action.status} title={action.label} variant="secondary" loading={change.isPending}
-                    onPress={() => change.mutate({ id: order.id, status: action.status })} />
+                    onPress={() => change.mutate({ id: order.id, status: action.status, label: action.label })} />
                 ))}
               </View>
             </Card>

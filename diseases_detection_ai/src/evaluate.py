@@ -2,18 +2,19 @@
 Model evaluation script for crop disease detection
 """
 
+import argparse
+
 import torch
-import torch.nn as nn
 import numpy as np
 import json
-from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
+from sklearn.metrics import classification_report, confusion_matrix, accuracy_score, ConfusionMatrixDisplay
 from sklearn.metrics import precision_recall_fscore_support
-import matplotlib.pyplot as plt
-import seaborn as sns
 from pathlib import Path
 
-from .dataset import create_data_loaders
-from .model import create_model, load_checkpoint
+from torch.utils.data import DataLoader
+
+from .dataset import CropDiseaseDataset, PROCESSED_DATA, ROOT, get_transforms
+from .model import load_checkpoint
 
 class ModelEvaluator:
     """Evaluate trained model performance"""
@@ -55,25 +56,27 @@ class ModelEvaluator:
         
         # Per-class metrics
         precision, recall, f1, support = precision_recall_fscore_support(
-            y_true, y_pred, average=None, labels=range(len(self.class_names))
+            y_true, y_pred, average=None, labels=range(len(self.class_names)), zero_division=0
         )
         
         # Macro and weighted averages
         precision_macro, recall_macro, f1_macro, _ = precision_recall_fscore_support(
-            y_true, y_pred, average='macro'
+            y_true, y_pred, average='macro', zero_division=0
         )
         
         precision_weighted, recall_weighted, f1_weighted, _ = precision_recall_fscore_support(
-            y_true, y_pred, average='weighted'
+            y_true, y_pred, average='weighted', zero_division=0
         )
         
         # Confusion matrix
-        cm = confusion_matrix(y_true, y_pred)
+        cm = confusion_matrix(y_true, y_pred, labels=range(len(self.class_names)))
         
         # Classification report
         class_report = classification_report(
             y_true, y_pred, 
             target_names=self.class_names,
+            labels=range(len(self.class_names)),
+            zero_division=0,
             output_dict=True
         )
         
@@ -89,7 +92,7 @@ class ModelEvaluator:
                 'precision': precision.tolist(),
                 'recall': recall.tolist(),
                 'f1_score': f1.tolist(),
-                'support': support.tolist()
+                'support': support.astype(int).tolist()
             },
             'confusion_matrix': cm.tolist(),
             'classification_report': class_report
@@ -99,22 +102,15 @@ class ModelEvaluator:
     
     def plot_confusion_matrix(self, cm, save_path='outputs/confusion_matrix.png'):
         """Plot and save confusion matrix"""
-        plt.figure(figsize=(12, 10))
-        
-        # Normalize confusion matrix
-        cm_normalized = cm.astype('float') / cm.sum(axis=1)[:, np.newaxis]
-        
-        # Create heatmap
-        sns.heatmap(
-            cm_normalized,
-            annot=True,
-            fmt='.2f',
-            cmap='Blues',
-            xticklabels=[name.replace('___', '\n') for name in self.class_names],
-            yticklabels=[name.replace('___', '\n') for name in self.class_names],
-            cbar_kws={'label': 'Normalized Frequency'}
+        import matplotlib.pyplot as plt
+
+        _, axes = plt.subplots(figsize=(12, 10))
+        totals = cm.sum(axis=1, keepdims=True)
+        normalized = np.divide(cm, totals, out=np.zeros_like(cm, dtype=float), where=totals != 0)
+        ConfusionMatrixDisplay(normalized, display_labels=self.class_names).plot(
+            ax=axes, cmap="Blues", values_format=".2f",
         )
-        
+
         plt.title('Confusion Matrix (Normalized)', fontsize=16, pad=20)
         plt.xlabel('Predicted Label', fontsize=12)
         plt.ylabel('True Label', fontsize=12)
@@ -131,6 +127,7 @@ class ModelEvaluator:
     
     def plot_per_class_metrics(self, metrics, save_path='outputs/per_class_metrics.png'):
         """Plot per-class performance metrics"""
+        import matplotlib.pyplot as plt
         fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(18, 6))
         
         class_names_short = [name.replace('___', '\n') for name in self.class_names]
@@ -217,60 +214,36 @@ class ModelEvaluator:
         
         print("="*60)
 
-def evaluate_model(checkpoint_path, data_dir='data', batch_size=32):
-    """Main evaluation function"""
-    
-    # Device setup
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    print(f"Using device: {device}")
-    
-    # Load data
-    print("Loading test dataset...")
-    _, _, test_loader, class_names = create_data_loaders(
-        data_dir=data_dir,
-        batch_size=batch_size,
-        num_workers=0
-    )
-    
-    print(f"Test dataset loaded: {len(test_loader.dataset)} samples")
-    
-    # Create and load model
-    print("Loading trained model...")
-    model = create_model(num_classes=len(class_names), device=device)
-    
+def evaluate_model(checkpoint_path, data_dir=PROCESSED_DATA, batch_size=32, output_dir=ROOT / "outputs"):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     try:
-        model, _, epoch, _ = load_checkpoint(checkpoint_path, model, device=device)
-        print(f"Model loaded successfully from epoch {epoch}")
-    except Exception as e:
-        print(f"Error loading checkpoint: {e}")
-        print("Using untrained model for testing...")
-    
-    # Create evaluator
+        model, class_names = load_checkpoint(checkpoint_path, device=device)
+    except Exception as error:
+        raise SystemExit(f"Cannot load checkpoint {checkpoint_path}: {error}. Run git lfs pull.") from None
+
+    test_dataset = CropDiseaseDataset(
+        Path(data_dir) / "test",
+        transform=get_transforms("test"),
+        class_to_idx={name: index for index, name in enumerate(class_names)},
+    )
+    if not len(test_dataset):
+        raise SystemExit("The test split has no images")
+    test_loader = DataLoader(test_dataset, batch_size=batch_size)
     evaluator = ModelEvaluator(model, test_loader, class_names, device)
-    
-    # Run evaluation
-    print("Evaluating model...")
     y_pred, y_true, y_probs = evaluator.evaluate()
-    
-    # Calculate metrics
     metrics = evaluator.calculate_metrics(y_true, y_pred, y_probs)
-    
-    # Print summary
     evaluator.print_summary(metrics)
-    
-    # Generate plots
-    evaluator.plot_confusion_matrix(metrics['confusion_matrix'])
-    evaluator.plot_per_class_metrics(metrics)
-    
-    # Save results
-    results = evaluator.save_results(metrics)
-    
-    return results
+    output_dir = Path(output_dir)
+    evaluator.plot_confusion_matrix(np.asarray(metrics["confusion_matrix"]), output_dir / "confusion_matrix.png")
+    evaluator.plot_per_class_metrics(metrics, output_dir / "per_class_metrics.png")
+    return evaluator.save_results(metrics, output_dir / "results.json")
+
 
 if __name__ == "__main__":
-    # Evaluate the trained model
-    results = evaluate_model(
-        checkpoint_path='models/crop_disease_resnet50.pth',
-        data_dir='data',
-        batch_size=16
-    )
+    parser = argparse.ArgumentParser(description="Evaluate a trained disease checkpoint")
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--data-dir", type=Path, default=PROCESSED_DATA)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "outputs")
+    args = parser.parse_args()
+    evaluate_model(args.checkpoint, args.data_dir, args.batch_size, args.output_dir)

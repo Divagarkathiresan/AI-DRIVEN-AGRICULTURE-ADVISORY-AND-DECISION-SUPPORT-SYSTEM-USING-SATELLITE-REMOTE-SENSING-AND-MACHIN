@@ -39,8 +39,8 @@ class CurrentUser(BaseModel):
 
 def _jwt_secret() -> str:
     secret = os.getenv("JWT_SECRET_KEY")
-    if not secret:
-        raise RuntimeError("JWT_SECRET_KEY must be configured before issuing JWTs")
+    if not secret or len(secret.strip()) < 32 or secret.strip() == "replace-with-a-long-random-secret":
+        raise RuntimeError("JWT_SECRET_KEY must be at least 32 characters and different from the example value")
     return secret
 
 
@@ -75,7 +75,7 @@ def get_current_user(
     try:
         payload = jwt.decode(credentials.credentials, _jwt_secret(), algorithms=[JWT_ALGORITHM])
         user_id = payload.get("userId")
-        if not isinstance(user_id, str) or not user_id:
+        if payload.get("purpose") or not isinstance(user_id, str) or not user_id:
             raise unauthorized
         return CurrentUser(user_id=user_id, local_test=payload.get("local_test") is True)
     except jwt.PyJWTError:
@@ -101,6 +101,8 @@ def local_test_login_enabled(request: Request) -> bool:
     if os.getenv("ENABLE_LOCAL_TEST_LOGIN") != "1" or not request.client:
         return False
     if not _loopback(request.client.host) or not _loopback(request.url.hostname):
+        return False
+    if any(name in {"forwarded", "x-real-ip"} or name.startswith("x-forwarded-") for name in request.headers):
         return False
     origin = request.headers.get("origin")
     try:

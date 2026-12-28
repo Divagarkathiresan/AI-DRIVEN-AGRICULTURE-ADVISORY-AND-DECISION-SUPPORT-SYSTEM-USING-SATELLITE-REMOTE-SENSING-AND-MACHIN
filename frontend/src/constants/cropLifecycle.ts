@@ -9,7 +9,7 @@ export type CropLifecycle = {
   stages: CropStage[];
 };
 
-export const CROP_LIFECYCLE: Record<string, CropLifecycle> = {
+const CROP_LIFECYCLE: Record<string, CropLifecycle> = {
   tomato: {
     total_days: 120,
     stages: [
@@ -47,16 +47,21 @@ export const CROP_LIFECYCLE: Record<string, CropLifecycle> = {
 
 export const getCropLifecycle = (cropName?: string | null) => {
   const key = (cropName || "").trim().toLowerCase();
-  return CROP_LIFECYCLE[key] || null;
+  return Object.hasOwn(CROP_LIFECYCLE, key) ? CROP_LIFECYCLE[key] : null;
 };
 
 export const getExpectedStageForDay = (cropName?: string | null, cropDay?: number | null) => {
   const lifecycle = getCropLifecycle(cropName);
-  if (!lifecycle || typeof cropDay !== "number") return null;
+  if (!lifecycle || typeof cropDay !== "number" || cropDay < 1) return null;
   return lifecycle.stages.find((stage) => cropDay >= stage.start && cropDay <= stage.end) || null;
 };
 
 export const formatCropName = (cropName?: string | null) => {
-  if (!cropName) return "Crop";
-  return cropName.charAt(0).toUpperCase() + cropName.slice(1).toLowerCase();
+  const name = cropName?.trim();
+  return name ? name.charAt(0).toUpperCase() + name.slice(1) : "Crop unavailable";
 };
+
+export function getHarvestStatus(crop: string | null | undefined, cropDay: number | null) {
+  const stage = getExpectedStageForDay(crop, cropDay);
+  return cropDay !== null && stage?.name === "Harvest" ? { cropDay, stage } : null;
+}

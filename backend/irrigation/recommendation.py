@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 class IrrigationRecommendation:
@@ -6,22 +6,22 @@ class IrrigationRecommendation:
     @staticmethod
     def generate(
         soil_moisture_level: str,
-        soil_moisture_score: int,
-        rain_probability: float,
-        rainfall: float,
-        temperature: float,
+        soil_moisture_score: int | None,
+        rain_probability: float | None,
+        rainfall: float | None,
+        temperature: float | None,
         water_required_liters: float
     ):
 
-        rain_probability = rain_probability or 0
-        rainfall = rainfall or 0
-        temperature = temperature or 0
-        water_required_liters = water_required_liters or 0
+        if any(value is None for value in (rainfall, temperature, soil_moisture_score)):
+            return {
+                "irrigation_status": "Unavailable", "recommendation": None,
+                "best_irrigation_time": None, "soil_moisture_level": "Unavailable",
+                "soil_moisture_score": None, "estimated_water_required_liters": None,
+                "estimated_water_saved_liters": None, "generated_at": datetime.now(timezone.utc),
+            }
 
-        # ---------------------------------
-        # ---------------------------------
-
-        if rain_probability >= 70:
+        if rain_probability is not None and rain_probability >= 70:
 
             status = "Postpone Irrigation"
 
@@ -81,10 +81,7 @@ class IrrigationRecommendation:
         # Water Saving Estimate
         # ---------------------------------
 
-        if status == "Postpone Irrigation":
-            water_saved = water_required_liters
-
-        elif status == "No Irrigation Needed":
+        if status in {"Postpone Irrigation", "No Irrigation Needed"}:
             water_saved = water_required_liters
 
         elif status == "Light Irrigation":
@@ -115,6 +112,6 @@ class IrrigationRecommendation:
                 2
             ),
 
-            "generated_at": datetime.utcnow().isoformat()
+            "generated_at": datetime.now(timezone.utc).isoformat()
 
         }

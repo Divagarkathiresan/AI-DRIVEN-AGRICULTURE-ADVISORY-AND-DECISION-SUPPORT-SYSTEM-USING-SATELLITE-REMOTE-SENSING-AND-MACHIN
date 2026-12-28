@@ -1,504 +1,219 @@
-"""
-FastAPI Backend for Crop Disease Detection
-Provides REST API endpoints for disease prediction with visual explanations
-"""
+"""Private HTTP service for crop disease inference."""
 
-from fastapi import FastAPI, File, UploadFile, HTTPException, Form
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-import torch
-import torch.nn.functional as F
-from PIL import Image, UnidentifiedImageError
-import io
-import json
-import sys
+import logging
 import os
+from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
-from typing import Optional, Dict, Any
-import tempfile
-import traceback
+from threading import BoundedSemaphore
 
-# Add src to path for imports
-sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'src'))
-sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
+import torch
+from fastapi import APIRouter, FastAPI, File, Form, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from PIL import Image, UnidentifiedImageError
+from pydantic import FiniteFloat
+from starlette.exceptions import HTTPException
 
-try:
-    from src.model import CropDiseaseResNet50
-    from src.explain import CropDiseaseExplainer
-    from src.risk_level import RiskLevelCalculator
-    from src.dataset import get_transforms
-except ImportError as e:
-    print(f"Import error: {e}")
-    print("Make sure all required modules are available")
+from src.dataset import get_transforms
+from src.explain import explain_prediction
+from src.model import load_checkpoint
+from src.risk_level import RiskLevelCalculator
 
-# Initialize FastAPI app
-app = FastAPI(
-    title="Crop Disease Detection API",
-    description="AI-powered crop disease detection with visual explanations",
-    version="2.0.0"
+logger = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parent
+DEFAULT_CHECKPOINT = ROOT / "models" / "crop_disease_v3_model.pth"
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000
+IMAGE_FORMATS = ["JPEG", "PNG", "WEBP"]
+MIN_CONFIDENCE = 0.70
+RELIABILITY_NOTICE = (
+    "This model was trained on photos of single leaves on a plain background. "
+    "In our check on 102 field photos it was right about 1 time in 4. "
+    "Confirm with a local agriculture officer before treating your crop."
 )
+TRANSFORM = get_transforms("test")
+prediction_slots = BoundedSemaphore(2)
 
-# Add CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Configure appropriately for production
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
-# Global variables for model and components
-model = None
-explainer = None
-risk_calculator = None
-class_names = []
-device = None
-
-def load_model_and_components():
-    """Load trained model and initialize components"""
-    global model, explainer, risk_calculator, class_names, device
-
-    model = None
-    explainer = None
-    risk_calculator = None
-    
+def load_service(checkpoint_path):
     try:
-        # Set device
-        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        print(f"Using device: {device}")
-        
-        # Load class names from V3 model checkpoint (updated for Pepper, Potato, Tomato)
-        class_names = [
-            'Pepper__bell___Bacterial_spot',
-            'Pepper__bell___healthy',
-            'Potato___Early_blight',
-            'Potato___healthy',
-            'Potato___Late_blight',
-            'Tomato__Target_Spot',
-            'Tomato__Tomato_mosaic_virus',
-            'Tomato__Tomato_YellowLeaf__Curl_Virus',
-            'Tomato_Bacterial_spot',
-            'Tomato_Early_blight',
-            'Tomato_healthy',
-            'Tomato_Late_blight',
-            'Tomato_Leaf_Mold',
-            'Tomato_Septoria_leaf_spot',
-            'Tomato_Spider_mites_Two_spotted_spider_mite'
-        ]
-        
-        # Load trained model
-        model_path = 'models/crop_disease_v3_model.pth'
-        
-        if os.path.exists(model_path):
-            loaded_model = CropDiseaseResNet50(num_classes=len(class_names), pretrained=False)
-            checkpoint = torch.load(model_path, map_location=device, weights_only=False)
-            
-            # Handle checkpoint format from crop_disease_v3_model.pth
-            if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
-                state_dict = checkpoint['model_state_dict']
-                # Use class names from checkpoint if available
-                if 'class_names' in checkpoint:
-                    class_names = checkpoint['class_names']
-            else:
-                state_dict = checkpoint
-            
-            loaded_model.load_state_dict(state_dict, strict=True)
-            loaded_model.to(device)
-            loaded_model.eval()
-            model = loaded_model
-            print(f"Model loaded from {model_path}")
-        else:
-            print("Warning: No trained model found. Creating untrained model for API structure.")
-            loaded_model = CropDiseaseResNet50(num_classes=len(class_names), pretrained=True)
-            loaded_model.to(device)
-            loaded_model.eval()
-            model = loaded_model
-        
-        # Initialize explainer
-        explainer = CropDiseaseExplainer(model, class_names, device)
-        print("Explainer initialized")
-        
-        # Initialize risk calculator
-        risk_calculator = RiskLevelCalculator()
-        print("Risk calculator initialized")
-        
-        return True
-        
-    except Exception as e:
-        print(f"Error loading model and components: {e}")
-        traceback.print_exc()
-        return False
+        risk = RiskLevelCalculator()
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        model, class_names = load_checkpoint(checkpoint_path, device, risk.disease_info)
+    except Exception as error:
+        logger.error("Cannot load trained checkpoint %s: %s. Run git lfs pull and verify the checkpoint.",
+                     checkpoint_path, error)
+        return None
+    return model, class_names, risk, device
 
-@app.on_event("startup")
-async def startup_event():
-    """Initialize components on startup"""
-    success = load_model_and_components()
-    if not success:
-        print("Warning: Failed to load some components. API may have limited functionality.")
+
+@asynccontextmanager
+async def lifespan(app):
+    app.state.service = load_service(os.environ.get("DISEASE_CHECKPOINT", DEFAULT_CHECKPOINT))
+    yield
+
+
+app = FastAPI(title="Crop Disease Detection API", lifespan=lifespan)
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request, error):
+    return JSONResponse(
+        {"status": "error", "detail": error.detail, "reliability_notice": RELIABILITY_NOTICE},
+        status_code=error.status_code,
+        headers=error.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, error):
+    return JSONResponse(
+        {"status": "error", "detail": "Provide an image and valid prediction options",
+         "reliability_notice": RELIABILITY_NOTICE},
+        status_code=422,
+    )
+
 
 @app.get("/")
-async def root():
-    """Root endpoint"""
-    return {
-        "message": "Crop Disease Detection API",
-        "version": "2.0.0",
-        "status": "active",
-        "endpoints": {
-            "predict": "/predict - POST with image file",
-            "health": "/health - GET for health check"
-        }
-    }
+def root():
+    return {"status": "active", "message": app.title, "reliability_notice": RELIABILITY_NOTICE}
+
 
 @app.get("/health")
-async def health_check():
-    """Health check endpoint"""
+def health(request: Request):
+    service = request.app.state.service
     return {
-        "status": "ok",
-        "model_loaded": model is not None,
-        "explainer_ready": explainer is not None,
-        "risk_calculator_ready": risk_calculator is not None,
-        "device": str(device) if device else "unknown",
-        "classes": len(class_names)
+        "status": "ok" if service else "not_ready",
+        "model_loaded": service is not None,
+        "classes": len(service[1]) if service else 0,
+        "reliability_notice": RELIABILITY_NOTICE,
     }
 
-@app.post("/predict")
-async def predict_disease(
+
+class DiseaseUploadRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def bounded_upload(request):
+            if request.app.state.service is None:
+                raise HTTPException(503, "Disease detection model is unavailable")
+            received = 0
+
+            async def receive():
+                nonlocal received
+                message = await request.receive()
+                received += len(message.get("body", b""))
+                if received > MAX_IMAGE_BYTES + 64 * 1024:
+                    raise HTTPException(413, "Image must be no larger than 10 MB")
+                return message
+
+            return await handler(Request(request.scope, receive=receive))
+
+        return bounded_upload
+
+
+router = APIRouter(route_class=DiseaseUploadRoute)
+
+
+def read_image(file):
+    buffer = BytesIO()
+    while chunk := file.file.read(64 * 1024):
+        if buffer.tell() + len(chunk) > MAX_IMAGE_BYTES:
+            raise HTTPException(413, "Image must be no larger than 10 MB")
+        buffer.write(chunk)
+    try:
+        with Image.open(buffer, formats=IMAGE_FORMATS) as image:
+            if image.width * image.height > MAX_IMAGE_PIXELS:
+                raise ValueError("Image dimensions exceed the limit")
+            image.verify()
+        buffer.seek(0)
+        with Image.open(buffer, formats=IMAGE_FORMATS) as image:
+            return image.convert("RGB")
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+        raise HTTPException(422, "Use a valid JPEG, PNG, or WebP image up to 40 megapixels") from error
+
+
+@router.post("/predict")
+def predict_disease(
+    request: Request,
     file: UploadFile = File(...),
     include_explanation: bool = Form(True),
-    weather_humidity: Optional[float] = Form(None),
-    weather_temperature: Optional[float] = Form(None),
-    weather_rainfall: Optional[float] = Form(None),
-    growth_stage: Optional[str] = Form(None)
+    weather_humidity: FiniteFloat | None = Form(None),
+    weather_temperature: FiniteFloat | None = Form(None),
+    weather_rainfall: FiniteFloat | None = Form(None),
+    growth_stage: str | None = Form(None),
 ):
-    """
-    Predict crop disease from uploaded image
-    
-    Args:
-        file: Uploaded image file
-        include_explanation: Whether to include Grad-CAM explanation
-        weather_humidity: Optional humidity percentage
-        weather_temperature: Optional temperature in Celsius
-        weather_rainfall: Optional rainfall in mm
-        growth_stage: Optional crop growth stage
-    
-    Returns:
-        JSON response with prediction, risk assessment, and explanation
-    """
-    
-    if model is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
-    if risk_calculator is None:
-        raise HTTPException(status_code=503, detail="Risk calculator not loaded")
-    
+    if any("\0" in value for value in (growth_stage or "", file.filename or "")):
+        raise HTTPException(422, "Null characters are not allowed")
+    if not prediction_slots.acquire(timeout=0.25):
+        raise HTTPException(503, "Disease detection is busy. Try again shortly.", headers={"Retry-After": "1"})
     try:
-        # Validate file type
-        if not (file.content_type or '').startswith('image/'):
-            raise HTTPException(status_code=400, detail="File must be an image")
-        
-        # Read and process image
-        image_data = await file.read()
-        if not image_data:
-            raise HTTPException(status_code=400, detail="The uploaded image is empty")
+        weather = {"humidity": weather_humidity, "temperature": weather_temperature, "rainfall": weather_rainfall}
+        return run_prediction(request.app.state.service, file, include_explanation, weather, growth_stage)
+    finally:
+        prediction_slots.release()
 
-        try:
-            # Verify the file bytes instead of trusting the client supplied MIME
-            # type. Reopen it afterwards because verify() consumes the stream.
-            Image.open(io.BytesIO(image_data)).verify()
-            image = Image.open(io.BytesIO(image_data)).convert('RGB')
-        except (UnidentifiedImageError, OSError, ValueError) as exc:
-            raise HTTPException(
-                status_code=400,
-                detail="The uploaded file is not a valid image. Please choose a JPEG, PNG, or WebP leaf photo.",
-            ) from exc
-        
-        # Preprocess image
-        from torchvision import transforms
-        transform = transforms.Compose([
-            transforms.Resize((224, 224)),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-        ])
-        
-        input_tensor = transform(image).unsqueeze(0).to(device)
-        
-        # Make prediction. Keep the model in inference mode for single-image
-        # requests; BatchNorm1d cannot compute training stats for batch size 1.
-        model.eval()
+
+def run_prediction(service, file, include_explanation, weather, growth_stage):
+    model, class_names, risk, device = service
+    image = read_image(file)
+    try:
+        input_tensor = TRANSFORM(image).unsqueeze(0).to(device)
         with torch.no_grad():
-            outputs = model(input_tensor)
-            probabilities = F.softmax(outputs, dim=1)
-            confidence, predicted_idx = torch.max(probabilities, 1)
-            
-            predicted_class = class_names[predicted_idx.item()]
-            confidence_score = confidence.item()
-        
-        # Get all class probabilities
-        class_probabilities = {
-            class_names[i]: probabilities[0, i].item() 
-            for i in range(len(class_names))
-        }
-        
-        # Parse crop and disease from class name (improved for V3 model formats)
-        if '___' in predicted_class:
-            parts = predicted_class.split('___')
-            crop = parts[0]
-            disease = parts[1]
-        elif '__' in predicted_class:
-            parts = predicted_class.split('__', 1)  # Split only on first occurrence
-            crop = parts[0]
-            disease = parts[1]
-        elif '_' in predicted_class:
-            parts = predicted_class.split('_', 1)  # Split only on first occurrence
-            crop = parts[0]
-            disease = parts[1]
-        else:
-            crop = "Unknown"
-            disease = predicted_class
-        
-        # Calculate risk level
-        weather_data = None
-        if any([weather_humidity, weather_temperature, weather_rainfall]):
-            weather_data = {
-                'humidity': weather_humidity or 50,
-                'temperature': weather_temperature or 25,
-                'rainfall': weather_rainfall or 0
+            probabilities = model(input_tensor).softmax(dim=1)[0]
+        confidence, index = probabilities.max(dim=0)
+        if not torch.isfinite(probabilities).all():
+            raise ValueError("Model produced non-finite probabilities")
+
+        if confidence < MIN_CONFIDENCE:
+            return {
+                "status": "unable_to_assess",
+                "message": "Unable to assess this image with sufficient confidence.",
+                "risk_level": None,
+                "disease_info": {},
+                "reliability_notice": RELIABILITY_NOTICE,
             }
-        
-        risk_assessment = risk_calculator.calculate_enhanced_risk(
-            predicted_class, confidence_score, weather_data, growth_stage
-        )
-        
-        # Load disease information
-        disease_info = {}
-        try:
-            with open('knowledge_base/disease_info.json', 'r') as f:
-                kb_data = json.load(f)
-                for d in kb_data['diseases']:
-                    # Use the class_name field directly instead of constructing it
-                    if d.get('class_name') == predicted_class:
-                        disease_info = {
-                            'description': d['description'],
-                            'symptoms': d['symptoms'],
-                            'solutions': d['solutions'],
-                            'prevention': d['prevention']
-                        }
-                        break
-        except Exception as e:
-            print(f"Error loading disease info: {e}")
-        
-        # Prepare response
+
+        confidence = confidence.item()
+        predicted_class = class_names[index.item()]
+        disease = risk.disease_info[predicted_class]
+        assessment = risk.calculate_enhanced_risk(predicted_class, confidence, weather, growth_stage)
         response = {
-            'predicted_class': predicted_class,
-            'crop': crop,
-            'disease': disease,
-            'confidence': confidence_score,
-            'risk_level': risk_assessment['risk_level'],
-            'class_probabilities': class_probabilities,
-            'risk_assessment': risk_assessment,
-            'disease_info': disease_info,
-            'prediction_timestamp': risk_assessment['assessment_timestamp']
+            "status": "ok",
+            "predicted_class": predicted_class,
+            "crop": disease["crop"],
+            "disease": disease["disease"],
+            "confidence": confidence,
+            "risk_level": assessment["risk_level"],
+            "class_probabilities": dict(zip(class_names, probabilities.tolist())),
+            "risk_assessment": assessment,
+            "disease_info": {key: disease[key] for key in ("description", "symptoms", "solutions", "prevention")},
+            "prediction_timestamp": assessment["assessment_timestamp"],
+            "reliability_notice": RELIABILITY_NOTICE,
         }
-        
-        # Generate visual explanation if requested
-        if include_explanation and explainer:
+
+        if include_explanation:
             try:
-                # Save temporary image file
-                with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp_file:
-                    image.save(tmp_file.name)
-                    tmp_path = tmp_file.name
-                
-                # Generate explanation
-                explanation = explainer.explain_prediction(
-                    tmp_path, return_base64=True
-                )
-                
-                if 'error' in explanation:
-                    response['explanation'] = {
-                        'error': explanation['error'],
-                        'explanation_image': ''
-                    }
-                else:
-                    response['explanation'] = {
-                        'explanation_image': explanation.get('overlay_base64', ''),
-                        'predicted_class': explanation.get('predicted_class', predicted_class),
-                        'confidence': explanation.get('confidence', confidence_score),
-                        'save_path': explanation.get('save_path', '')
-                    }
-                
-                # Clean up temporary file
-                os.unlink(tmp_path)
-                
-            except Exception as e:
-                print(f"Error generating explanation: {e}")
-                response['explanation'] = {
-                    'error': 'Could not generate visual explanation',
-                    'explanation_image': ''
+                response["explanation"] = {
+                    "explanation_image": explain_prediction(model, input_tensor, image, index.item()),
+                    "predicted_class": predicted_class,
+                    "confidence": confidence,
                 }
-        
-        return JSONResponse(content=response)
-        
-    except Exception as e:
-        print(f"Prediction error: {e}")
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Prediction failed: {str(e)}")
+            except Exception:
+                logger.exception("Could not generate disease explanation")
+                response["explanation"] = {"explanation_image": "", "error": "Could not generate visual explanation"}
+        return response
+    except Exception as error:
+        logger.exception("Disease prediction failed")
+        raise HTTPException(500, "Disease prediction failed") from error
 
-@app.post("/batch_predict")
-async def batch_predict(files: list[UploadFile] = File(...)):
-    """
-    Predict diseases for multiple images
-    
-    Args:
-        files: List of uploaded image files
-    
-    Returns:
-        JSON response with predictions for all images
-    """
-    
-    if model is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
-    if risk_calculator is None:
-        raise HTTPException(status_code=503, detail="Risk calculator not loaded")
-    
-    if len(files) > 10:  # Limit batch size
-        raise HTTPException(status_code=400, detail="Maximum 10 images per batch")
-    
-    try:
-        predictions = []
-        
-        for i, file in enumerate(files):
-            if not file.content_type.startswith('image/'):
-                predictions.append({
-                    'filename': file.filename,
-                    'error': 'Invalid file type'
-                })
-                continue
-            
-            try:
-                # Process individual image
-                image_data = await file.read()
-                image = Image.open(io.BytesIO(image_data)).convert('RGB')
-                
-                # Make prediction (simplified for batch processing)
-                from torchvision import transforms
-                transform = transforms.Compose([
-                    transforms.Resize((224, 224)),
-                    transforms.ToTensor(),
-                    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-                ])
-                
-                input_tensor = transform(image).unsqueeze(0).to(device)
-                
-                model.eval()
-                with torch.no_grad():
-                    outputs = model(input_tensor)
-                    probabilities = F.softmax(outputs, dim=1)
-                    confidence, predicted_idx = torch.max(probabilities, 1)
-                    
-                    predicted_class = class_names[predicted_idx.item()]
-                    confidence_score = confidence.item()
-                
-                # Calculate basic risk
-                risk_level = risk_calculator.calculate_base_risk(predicted_class, confidence_score)
-                
-                predictions.append({
-                    'filename': file.filename,
-                    'predicted_class': predicted_class,
-                    'confidence': confidence_score,
-                    'risk_level': risk_level
-                })
-                
-            except Exception as e:
-                predictions.append({
-                    'filename': file.filename,
-                    'error': str(e)
-                })
-        
-        # Generate summary
-        summary = risk_calculator.get_risk_summary([
-            p for p in predictions if 'error' not in p
-        ])
-        
-        return JSONResponse(content={
-            'predictions': predictions,
-            'summary': summary,
-            'total_processed': len(files),
-            'successful_predictions': len([p for p in predictions if 'error' not in p])
-        })
-        
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Batch prediction failed: {str(e)}")
 
-@app.get("/classes")
-async def get_classes():
-    """Get list of supported disease classes"""
-    return {
-        'classes': class_names,
-        'total_classes': len(class_names),
-        'crops': ['Pepper', 'Potato', 'Tomato']
-    }
+app.include_router(router)
 
-@app.get("/model_info")
-async def get_model_info():
-    """Get model architecture and training information"""
-    return {
-        'model_name': 'CropDiseaseResNet50',
-        'architecture': 'ResNet50 with custom classifier',
-        'input_size': [3, 224, 224],
-        'num_classes': len(class_names),
-        'device': str(device),
-        'model_file': 'crop_disease_v3_model.pth',
-        'features': {
-            'backbone': 'ResNet50 (pretrained)',
-            'classifier': 'Custom sequential layers with dropout',
-            'grad_cam': 'Available for visual explanations',
-            'risk_assessment': 'Multi-factor risk calculation'
-        },
-        'capabilities': [
-            'Disease classification',
-            'Visual explanations (Grad-CAM)',
-            'Risk level assessment',
-            'Treatment recommendations',
-            'Batch processing'
-        ]
-    }
-
-@app.get("/disease_info/{crop}/{disease}")
-async def get_disease_info(crop: str, disease: str):
-    """Get detailed information about a specific disease"""
-    
-    try:
-        with open('knowledge_base/disease_info.json', 'r') as f:
-            kb_data = json.load(f)
-            
-        for d in kb_data['diseases']:
-            if d['crop'].lower() == crop.lower() and d['disease'].lower() == disease.lower():
-                return d
-        
-        raise HTTPException(status_code=404, detail="Disease information not found")
-        
-    except FileNotFoundError:
-        raise HTTPException(status_code=503, detail="Knowledge base not available")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error retrieving disease info: {str(e)}")
 
 if __name__ == "__main__":
     import uvicorn
-    
-    print("🚀 Starting Crop Disease Detection API...")
-    print("📊 Loading model and components...")
-    
-    # Load components
-    success = load_model_and_components()
-    if success:
-        print("✅ All components loaded successfully!")
-    else:
-        print("⚠️ Some components failed to load")
 
-    # Bind to localhost and use port 8000 for local development
-    host = "127.0.0.1"
-    port = 8001
-    print(f"🌐 Starting server on http://{host}:{port}")
-    print(f"📖 API documentation available at http://{host}:{port}/docs")
-    print("ℹ️ Server bound to localhost; accessible only from this machine.")
-
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(app, host="127.0.0.1", port=8001)

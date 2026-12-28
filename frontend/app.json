@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "frontend",
+    "name": "Smart Agriculture Advisory",
     "slug": "frontend",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -9,13 +9,10 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon",
-      "bundleIdentifier": "com.sanjana.smartagricultureadvisory",
-      "googleServicesFile": "./GoogleService-Info.plist"
+      "bundleIdentifier": "com.sanjana.smartagricultureadvisory"
     },
     "android": {
       "package": "com.sanjana.smartagricultureadvisory",
-      "googleServicesFile": "./google-services.json",
-      "googleMobileAdsAppId": "ca-app-pub-3940256099942544~3347511713",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -38,9 +35,20 @@
           "imageWidth": 76
         }
       ],
-      "@react-native-firebase/app",
-      "@react-native-firebase/auth",
-      "expo-location",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Smart Agriculture Advisory to use your location to map farms and share your location in conversations."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow Smart Agriculture Advisory to take photos for crop checks.",
+          "photosPermission": "Allow Smart Agriculture Advisory to choose photos for crop checks, farm listings, and conversations.",
+          "microphonePermission": false
+        }
+      ],
       "expo-secure-store"
     ],
     "experiments": {

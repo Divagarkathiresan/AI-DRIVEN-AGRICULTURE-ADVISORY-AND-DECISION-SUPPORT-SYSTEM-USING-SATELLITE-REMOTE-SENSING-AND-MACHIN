@@ -2,13 +2,13 @@
 ResNet50 model architecture for crop disease detection
 """
 
+from pathlib import Path
+
 import torch
 import torch.nn as nn
 import torchvision.models as models
 from torchvision.models import ResNet50_Weights
 
-# Import the lite version
-from .model_lite import CropDiseaseResNet50Lite, TinyDiseaseClassifier, create_memory_optimized_model
 
 class CropDiseaseResNet50(nn.Module):
     """ResNet50 model for crop disease classification"""
@@ -66,14 +66,6 @@ class CropDiseaseResNet50(nn.Module):
             if 'fc' not in name:  # Don't freeze the classifier
                 param.requires_grad = False
     
-    def get_feature_extractor(self):
-        """Get feature extractor (without final FC layer) for Grad-CAM"""
-        return nn.Sequential(*list(self.resnet.children())[:-1])
-    
-    def get_classifier(self):
-        """Get classifier layer for Grad-CAM"""
-        return self.resnet.fc
-
 def create_model(num_classes, pretrained=True, device='cpu'):
     """Create and initialize the model"""
     
@@ -114,8 +106,9 @@ def get_model_summary(model, input_size=(3, 224, 224)):
 class ModelCheckpoint:
     """Save best model checkpoints during training"""
     
-    def __init__(self, filepath, monitor='val_accuracy', mode='max', save_best_only=True):
+    def __init__(self, filepath, class_names, monitor='val_accuracy', mode='max', save_best_only=True):
         self.filepath = filepath
+        self.class_names = class_names
         self.monitor = monitor
         self.mode = mode
         self.save_best_only = save_best_only
@@ -138,6 +131,7 @@ class ModelCheckpoint:
                 
             checkpoint = {
                 'epoch': epoch,
+                'class_names': list(self.class_names),
                 'model_state_dict': model.state_dict(),
                 'optimizer_state_dict': optimizer.state_dict(),
                 'metrics': metrics,
@@ -153,40 +147,24 @@ class ModelCheckpoint:
         
         return False
 
-def load_checkpoint(filepath, model, optimizer=None, device='cpu'):
-    """Load model checkpoint"""
-    
-    checkpoint = torch.load(filepath, map_location=device)
-    
-    model.load_state_dict(checkpoint['model_state_dict'])
-    
-    if optimizer is not None:
-        optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-    
-    epoch = checkpoint.get('epoch', 0)
-    metrics = checkpoint.get('metrics', {})
-    best_score = checkpoint.get('best_score', 0)
-    
-    print(f"Loaded checkpoint from epoch {epoch}")
-    print(f"Best score: {best_score:.4f}")
-    
-    return model, optimizer, epoch, metrics
+def load_checkpoint(filepath, device="cpu", supported_classes=None):
+    """Load a checkpoint with explicit class ordering and verified model weights."""
+    with Path(filepath).open("rb") as file:
+        if file.read(42).startswith(b"version https://git-lfs.github.com/spec/"):
+            raise ValueError("Found a Git LFS pointer in place of trained weights")
+        file.seek(0)
+        checkpoint = torch.load(file, map_location="cpu", weights_only=True)
 
-if __name__ == "__main__":
-    # Test model creation
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    print(f"Using device: {device}")
-    
-    # Create model for 17 classes (as per our dataset)
-    model = create_model(num_classes=17, device=device)
-    
-    # Print model summary
-    get_model_summary(model)
-    
-    # Test forward pass
-    dummy_input = torch.randn(1, 3, 224, 224).to(device)
-    output = model(dummy_input)
-    print(f"\nTest forward pass:")
-    print(f"Input shape: {dummy_input.shape}")
-    print(f"Output shape: {output.shape}")
-    print(f"Output probabilities sum: {torch.softmax(output, dim=1).sum():.4f}")
+    class_names = checkpoint.get("class_names") if isinstance(checkpoint, dict) else None
+    if (
+        not isinstance(class_names, (list, tuple)) or not class_names
+        or any(not isinstance(name, str) or not name for name in class_names)
+        or len(set(class_names)) != len(class_names)
+    ):
+        raise ValueError("Checkpoint requires a non-empty, unique class_names list")
+    if supported_classes is not None and not set(class_names) <= set(supported_classes):
+        raise ValueError("Checkpoint class_names are missing from the knowledge base")
+
+    model = create_model(num_classes=len(class_names), pretrained=False)
+    model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+    return model.to(device).eval(), list(class_names)

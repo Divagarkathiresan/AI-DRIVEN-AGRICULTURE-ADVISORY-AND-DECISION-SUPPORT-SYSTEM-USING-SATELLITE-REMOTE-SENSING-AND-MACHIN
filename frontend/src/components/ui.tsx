@@ -18,18 +18,22 @@ import { palette, radius, shadow } from "@/theme/agriculture";
 
 type ButtonProps = {
   title: string;
+  checked?: boolean;
   onPress?: (event: GestureResponderEvent) => void;
   variant?: "primary" | "secondary" | "ghost";
   loading?: boolean;
+  disabled?: boolean;
   icon?: React.ReactNode;
   style?: StyleProp<ViewStyle>;
 };
 
 export const AppButton = memo(function AppButton({
   title,
+  checked,
   onPress,
   variant = "primary",
   loading,
+  disabled,
   icon,
   style,
 }: ButtonProps) {
@@ -44,18 +48,27 @@ export const AppButton = memo(function AppButton({
 
   return (
     <Pressable
-      disabled={loading}
+      accessibilityRole={checked === undefined ? "button" : "radio"}
+      accessibilityLabel={title}
+      aria-checked={checked}
+      aria-disabled={Boolean(loading || disabled)}
+      aria-busy={Boolean(loading)}
+      disabled={loading || disabled}
       onPress={handlePress}
       onPressIn={() => Animated.spring(scale, { toValue: 0.97, useNativeDriver: true }).start()}
       onPressOut={() => Animated.spring(scale, { toValue: 1, useNativeDriver: true }).start()}
     >
-      <Animated.View style={[styles.button, styles[`${variant}Button`], style, { transform: [{ scale }] }]}>
+      <Animated.View style={[styles.button, styles[`${variant}Button`], disabled && { opacity: 0.55 }, style, { transform: [{ scale }] }]}>
         {loading ? <ActivityIndicator color={variant === "primary" ? "#FFFFFF" : palette.primary} /> : icon}
         {!loading && <Text style={[styles.buttonText, styles[`${variant}ButtonText`]]}>{title}</Text>}
       </Animated.View>
     </Pressable>
   );
 });
+
+export function RefreshNote({ children }: { children: React.ReactNode }) {
+  return <Text aria-live="polite" style={styles.refreshNote}>{children}</Text>;
+}
 
 type InputProps = TextInputProps & {
   label: string;
@@ -71,9 +84,10 @@ export function FieldInput({ label, error, left, right, style, ...props }: Input
       <View style={[styles.inputShell, error && styles.inputError]}>
         {left}
         <TextInput
+          accessibilityLabel={label}
           {...props}
           placeholderTextColor="#8C9685"
-          style={[styles.input, style]}
+          style={[styles.input, props.multiline && styles.multilineInput, style]}
         />
         {right}
       </View>
@@ -185,6 +199,7 @@ export function AgricultureIllustration({ variant = 0 }: { variant?: number }) {
 }
 
 const styles = StyleSheet.create({
+  refreshNote: { color: palette.muted, fontSize: 13 },
   button: {
     minHeight: 54,
     borderRadius: radius.pill,
@@ -238,6 +253,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     overflow: "hidden",
   },
+  multilineInput: { paddingTop: 12, paddingBottom: 12, textAlignVertical: "top" },
   input: {
     flex: 1,
     minHeight: 52,

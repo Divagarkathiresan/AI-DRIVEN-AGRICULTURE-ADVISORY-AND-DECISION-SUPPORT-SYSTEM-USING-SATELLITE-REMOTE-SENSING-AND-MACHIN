@@ -1,5 +1,5 @@
 import React from "react";
-import { Pressable, ScrollView, StyleProp, StyleSheet, useWindowDimensions, View, ViewStyle } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleProp, StyleSheet, useWindowDimensions, View, ViewStyle } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, usePathname } from "expo-router";
 import { ArrowLeft } from "lucide-react-native";
@@ -11,12 +11,16 @@ import { palette } from "@/theme/agriculture";
 export function AppScreen({
   children,
   scroll = true,
+  avoidKeyboard = false,
   withNav = false,
+  showBack = true,
   navigation = withNav ? "farmer" : undefined,
 }: {
   children: React.ReactNode;
   scroll?: boolean;
+  avoidKeyboard?: boolean;
   withNav?: boolean;
+  showBack?: boolean;
   navigation?: "farmer" | "buyer";
 }) {
   const { width } = useWindowDimensions();
@@ -33,7 +37,7 @@ export function AppScreen({
   };
   const screenChildren = (
     <>
-      {!isHome && <View style={styles.backRow}>
+      {showBack && !isHome && <View style={styles.backRow}>
         <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={goBack} style={styles.backButton}>
           <ArrowLeft size={21} color={palette.text} />
         </Pressable>
@@ -43,7 +47,7 @@ export function AppScreen({
   );
 
   const content = scroll ? (
-    <ScrollView contentContainerStyle={contentStyle} showsVerticalScrollIndicator={false}>
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={contentStyle} showsVerticalScrollIndicator={false}>
       {screenChildren}
     </ScrollView>
   ) : (
@@ -52,7 +56,11 @@ export function AppScreen({
 
   return (
     <SafeAreaView style={[styles.container, width >= 980 && styles.centerContainer]}>
-      {content}
+      {avoidKeyboard && Platform.OS === "ios" ? (
+        <KeyboardAvoidingView behavior="padding" style={styles.keyboardArea}>
+          {content}
+        </KeyboardAvoidingView>
+      ) : content}
       {navigation === "farmer" ? <BottomNav /> : null}
       {navigation === "buyer" ? <BuyerBottomNav /> : null}
     </SafeAreaView>
@@ -70,6 +78,7 @@ const styles = StyleSheet.create({
   flex: {
     flex: 1,
   },
+  keyboardArea: { flex: 1, alignSelf: "stretch" },
   content: {
     paddingHorizontal: 16,
     paddingTop: 14,

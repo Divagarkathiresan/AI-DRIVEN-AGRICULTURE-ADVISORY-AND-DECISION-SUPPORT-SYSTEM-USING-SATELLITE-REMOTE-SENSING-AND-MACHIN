@@ -1,110 +1,134 @@
 import Constants from "expo-constants";
-import { router } from "expo-router";
 import { Platform } from "react-native";
-import { create, type AxiosResponse } from "axios";
+import { create, isAxiosError, type AxiosResponse } from "axios";
 
-import { getAccessToken } from "@/services/authStorage";
 import { useAppStore } from "@/store/appStore";
+import { canRetryRequest, resolveImageUrl, retryAfterSeconds } from "@/utils/apiRules";
+import { sessionExpiredMessage } from "@/utils/authSession";
 
-export const getApiBaseUrl = (port = 8000) => {
-  if (process.env.EXPO_PUBLIC_API_BASE_URL) {
-    return process.env.EXPO_PUBLIC_API_BASE_URL;
+const configuredBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
+
+function isHttpsBaseUrl(value?: string) {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && Boolean(url.hostname) && !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
   }
+}
 
-  if (Platform.OS === "web") {
-    return `http://127.0.0.1:${port}`;
-  }
+export const apiConfigurationError = !__DEV__ && !isHttpsBaseUrl(configuredBaseUrl)
+  ? "This release needs an HTTPS EXPO_PUBLIC_API_BASE_URL. Contact the app administrator."
+  : null;
 
-  const hostUri = Constants.expoConfig?.hostUri;
-  const host = hostUri?.split(":")[0];
-
-  if (host) {
-    return `http://${host}:${port}`;
-  }
-
-  if (Platform.OS === "android") {
-    return `http://10.0.2.2:${port}`;
-  }
-
-  return `http://127.0.0.1:${port}`;
-};
+function getApiBaseUrl() {
+  if (apiConfigurationError) return "";
+  if (configuredBaseUrl) return configuredBaseUrl.replace(/\/+$/, "");
+  if (Platform.OS === "web") return "http://127.0.0.1:8000";
+  const host = Constants.expoConfig?.hostUri?.split(":")[0];
+  if (host) return `http://${host}:8000`;
+  return Platform.OS === "android" ? "http://10.0.2.2:8000" : "http://127.0.0.1:8000";
+}
 
 export const API_BASE_URL = getApiBaseUrl();
+export const backendImageUrl = (path?: string | null) => resolveImageUrl(API_BASE_URL, path, __DEV__);
 
-export const apiClient = create({
-  baseURL: API_BASE_URL,
-  timeout: 12000,
-  headers: {
-    "Content-Type": "application/json",
-  },
-});
+export class ApiError extends Error {
+  readonly status?: number;
+  readonly retryAfterSeconds?: number;
+  readonly timedOut: boolean;
 
-apiClient.interceptors.request.use(async (config) => {
-  const accessToken = await getAccessToken();
-
-  if (accessToken) {
-    config.headers.Authorization = `Bearer ${accessToken}`;
+  constructor(message: string, status?: number, retryAfter?: number, timedOut = false) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.retryAfterSeconds = retryAfter;
+    this.timedOut = timedOut;
   }
+}
 
-  if (config.data instanceof FormData) {
-    delete config.headers["Content-Type"];
+export const UPLOAD_TIMEOUT_MS = 90_000;
+
+export const apiClient = create({ baseURL: API_BASE_URL, timeout: 12000 });
+
+type RequestMetadata = { retryCount?: number; sessionToken?: string };
+type RequestError = { response?: AxiosResponse; code?: string };
+
+function waitMessage(retryAfter?: number) {
+  if (!retryAfter) return "Please try again shortly.";
+  const inMinutes = retryAfter >= 60;
+  const amount = inMinutes ? Math.ceil(retryAfter / 60) : retryAfter;
+  const unit = inMinutes ? "minute" : "second";
+  return `Try again in ${amount} ${unit}${amount === 1 ? "" : "s"}.`;
+}
+
+function isTimeout({ response, code }: RequestError) {
+  return code === "ECONNABORTED" || code === "ETIMEDOUT" || response?.status === 504;
+}
+
+function getErrorMessage({ response, code }: RequestError, retryAfter?: number) {
+  const status = response?.status;
+  if (status === 429) return `Too many requests. ${waitMessage(retryAfter)}`;
+  if (isTimeout({ response, code })) return "The request timed out. Please try again.";
+  if (!status) return "Unable to reach the server. Check your connection and try again.";
+  if (status >= 500) return "The service is temporarily unavailable. Please try again later.";
+
+  const readable = (value: unknown) => {
+    if (typeof value !== "string") return undefined;
+    const message = value.trim();
+    return message && !/\w+:\/\/|<\/?[a-z][^>]*>|^[{\[]/i.test(message) ? message : undefined;
+  };
+  const detail = response.data?.detail;
+  if (Array.isArray(detail)) {
+    const messages = detail.flatMap((item) => {
+      const message = readable(item?.msg);
+      if (!message) return [];
+      const field = Array.isArray(item.loc) ? item.loc.slice(1).join(" ").replace(/_/g, " ") : "";
+      return [field ? `${field}: ${message.replace(/^Value error, /i, "")}` : message];
+    });
+    if (messages.length) return messages.join("\n");
   }
+  return readable(detail) || readable(response.data?.message) || "The server could not complete this request.";
+}
 
+apiClient.interceptors.request.use((config) => {
+  if (apiConfigurationError) throw new ApiError(apiConfigurationError);
+  const metadata = config as typeof config & RequestMetadata;
+  const state = useAppStore.getState();
+  const token = state.auth.accessToken;
+  if (metadata.sessionToken !== undefined && metadata.sessionToken !== token) {
+    throw new ApiError("Your session changed. Please try again.");
+  }
+  metadata.sessionToken = token;
+  if (token) config.headers.set("Authorization", `Bearer ${token}`);
+  if (config.data instanceof FormData) config.headers.setContentType(false);
   return config;
 });
 
-const getErrorMessage = (error: { response?: AxiosResponse; message?: string }) => {
-  const detail = error.response?.data?.detail;
-
-  if (Array.isArray(detail)) {
-    return detail
-      .map((item) => {
-        const path = Array.isArray(item.loc) ? item.loc.join(".") : "request";
-        return item.msg ? `${path}: ${item.msg}` : JSON.stringify(item);
-      })
-      .join("\n");
-  }
-
-  if (typeof detail === "string") {
-    return detail;
-  }
-
-  if (detail && typeof detail === "object") {
-    return JSON.stringify(detail);
-  }
-
-  return error.response?.data?.message || error.message || `Backend did not respond at ${API_BASE_URL}.`;
-};
-
 apiClient.interceptors.response.use(
   (response) => response,
-  async (error) => {
-    if (error.response?.status === 401) {
-      const auth = useAppStore.getState();
-      const sentToken = error.config?.headers?.Authorization;
-      if (auth.auth.accessToken && sentToken === `Bearer ${auth.auth.accessToken}`) {
-        await auth.logout();
-        router.replace("/login" as never);
-      }
-      return Promise.reject(new Error("Your session has expired. Please log in again."));
-    }
-
-    const config = error.config;
+  async (error: unknown) => {
+    if (!isAxiosError(error)) throw error;
     const status = error.response?.status;
-    const shouldRetry = !status || status >= 500;
-
-    const route = config?.url ?? "";
-    const isModuleWrite = config?.method !== "get"
-      && (route.startsWith("/auth/") || route.startsWith("/supply-chain/") || route.startsWith("/farmer-connect/") || route === "/buyer/profile");
-    const safeToRetry = !isModuleWrite || (route === "/supply-chain/orders" && config?.method === "post");
-
-    if (!shouldRetry || !config || !safeToRetry || config.__retryCount >= 1) {
-      const message = getErrorMessage(error);
-      return Promise.reject(new Error(message));
+    const config = error.config as (typeof error.config & RequestMetadata) | undefined;
+    if (status === 401 && config?.sessionToken) {
+      void useAppStore.getState().expireSession(config.sessionToken).catch(() => undefined);
+      throw new ApiError(sessionExpiredMessage, status);
     }
 
-    config.__retryCount = (config.__retryCount || 0) + 1;
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    return apiClient(config);
+    if (config && !config.signal?.aborted && error.code !== "ERR_CANCELED"
+      && (!status || status >= 500) && !config.retryCount
+      && canRetryRequest(config.method, config.url, config.headers.get("Idempotency-Key"), config.data)) {
+      config.retryCount = 1;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return apiClient(config);
+    }
+
+    const retryAfter = retryAfterSeconds(error.response?.headers["retry-after"]);
+    if (status === 503 && config?.url === "/disease/predict") {
+      throw new ApiError(`Disease detection is temporarily unavailable. ${waitMessage(retryAfter)}`, status, retryAfter);
+    }
+    throw new ApiError(getErrorMessage(error, retryAfter), status, retryAfter, isTimeout(error));
   },
 );

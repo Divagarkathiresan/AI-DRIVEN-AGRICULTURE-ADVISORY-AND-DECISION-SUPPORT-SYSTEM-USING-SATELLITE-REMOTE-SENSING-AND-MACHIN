@@ -1,380 +1,101 @@
-import os
-import sys
+import logging
+from datetime import date, timedelta
+from math import sqrt
+
 import ee
-import geemap
-from ee.ee_exception import EEException
-from datetime import datetime, timedelta
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+from .config import initialize_gee
 
-from config import initialize_gee
-from fetch_image import fetch_satellite_image
+
+logger = logging.getLogger(__name__)
+MASKED_SCL_CLASSES = (0, 1, 3, 7, 8, 9, 10, 11)
 
 
 def calculate_health_score(avg_ndvi):
-
     if avg_ndvi >= 0.75:
         return 100, "Excellent"
-
-    elif avg_ndvi >= 0.60:
+    if avg_ndvi >= 0.60:
         return 85, "Good"
-
-    elif avg_ndvi >= 0.40:
+    if avg_ndvi >= 0.40:
         return 65, "Moderate"
-
-    else:
-        return 40, "Critical"
+    return 40, "Critical"
 
 
-def generate_ndvi(
-    latitude,
-    longitude,
-    target_date,
-    search_days=30,
-    max_cloud_percentage=20
-):
+def farm_geometry(latitude, longitude, area_m2, boundary):
+    if boundary:
+        return ee.Geometry.Polygon([boundary])
 
-    initialize_gee()
+    # Use a local projection with metre units to construct a square around the
+    # farm. UTM covers most latitudes, with polar stereographic at the poles.
+    zone = min(60, int((longitude + 180) / 6) + 1)
+    epsg = (32600 if latitude >= 0 else 32700) + zone
+    if latitude > 84:
+        epsg = 3413
+    elif latitude < -80:
+        epsg = 3031
+    projection = ee.Projection(f"EPSG:{epsg}")
+    center = ee.Geometry.Point([longitude, latitude]).transform(projection, 1).coordinates()
+    x, y = ee.Number(center.get(0)), ee.Number(center.get(1))
+    half_side = sqrt(area_m2) / 2
+    return ee.Geometry.Rectangle(
+        [x.subtract(half_side), y.subtract(half_side), x.add(half_side), y.add(half_side)],
+        proj=projection, geodesic=False,
+    )
 
-    os.makedirs("output", exist_ok=True)
 
-    # ----------------------------
-    # Farm Area
-    # ----------------------------
-
-    point = ee.Geometry.Point([longitude, latitude])
-
-    roi = point.buffer(500).bounds()
-
-    # ----------------------------
-    # Target Date
-    # ----------------------------
-
+def generate_ndvi(latitude, longitude, target_date, *, area_m2, boundary=None, search_days=30):
+    if not initialize_gee():
+        return None
     try:
-        target_datetime = datetime.strptime(
-            target_date,
-            "%Y-%m-%d"
-        )
-    except ValueError:
-        raise ValueError(
-            "target_date must be in YYYY-MM-DD format"
-        )
+        roi = farm_geometry(latitude, longitude, area_m2, boundary)
+        target = date.fromisoformat(target_date)
+        target_ee = ee.Date(target_date)
 
-    # ----------------------------
-    # Search Date Range
-    # ----------------------------
+        def with_date_difference(image):
+            difference = ee.Date(image.get("system:time_start")).difference(target_ee, "day").abs()
+            return image.set("date_difference", difference)
 
-    start = target_datetime - timedelta(days=search_days)
-
-    end = target_datetime + timedelta(days=search_days + 1)
-
-    # ----------------------------
-    # Get Sentinel-2 Images
-    # ----------------------------
-
-    collection = (
-        ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-
-        # Only images covering the farm area
-        .filterBounds(roi)
-
-        # Search around target date
-        .filterDate(
-            start.strftime("%Y-%m-%d"),
-            end.strftime("%Y-%m-%d")
-        )
-
-        # Remove highly cloudy images
-        .filter(
-            ee.Filter.lte(
-                "CLOUDY_PIXEL_PERCENTAGE",
-                max_cloud_percentage
+        collection = (
+            ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+            .filterBounds(roi)
+            .filterDate(
+                (target - timedelta(days=search_days)).isoformat(),
+                (target + timedelta(days=search_days + 1)).isoformat(),
             )
+            .filter(ee.Filter.lte("CLOUDY_PIXEL_PERCENTAGE", 20))
         )
-    )
-
-    # ----------------------------
-    # Check Images
-    # ----------------------------
-
-    try:
-
-        image_count = collection.size().getInfo()
-
-        if image_count == 0:
+        if collection.size().getInfo() == 0:
             return None
 
-    except EEException:
+        image = collection.map(with_date_difference).sort("date_difference").first()
+        scl = image.select("SCL")
+        clear = scl.remap(list(MASKED_SCL_CLASSES), [0] * len(MASKED_SCL_CLASSES), 1)
+        image = image.updateMask(clear).clip(roi)
+        # normalizedDifference masks negative inputs. An expression keeps low
+        # reflectance pixels unless their difference is undefined.
+        nir = image.select("B8").toFloat()
+        red = image.select("B4").toFloat()
+        ndvi = image.expression("(nir - red) / (nir + red)", {"nir": nir, "red": red})
+        ndvi = ndvi.rename("NDVI").updateMask(nir.add(red).neq(0))
 
-        return None
-
-    # ----------------------------
-    # Find Nearest Image
-    # ----------------------------
-
-    target_ee_date = ee.Date(
-        target_datetime.strftime("%Y-%m-%d")
-    )
-
-    def calculate_date_difference(image):
-
-        image_date = ee.Date(
-            image.get("system:time_start")
-        )
-
-        difference = image_date.difference(
-            target_ee_date,
-            "day"
-        ).abs()
-
-        return image.set(
-            "date_difference",
-            difference
-        )
-
-    collection = collection.map(
-        calculate_date_difference
-    )
-
-    # Sort from nearest date to farthest date
-    collection = collection.sort(
-        "date_difference"
-    )
-
-    # Get nearest suitable image
-    image = collection.first()
-
-    # ----------------------------
-    # Get Image Information
-    # ----------------------------
-
-    try:
-
-        image_info = image.getInfo()
-
-        if image_info is None:
+        region = {"reducer": ee.Reducer.mean(), "geometry": roi, "scale": 10, "maxPixels": 1e9}
+        average = ndvi.reduceRegion(**region).get("NDVI").getInfo()
+        if average is None:
+            return None
+        healthy = ndvi.gte(0.5).reduceRegion(**region).get("NDVI").getInfo()
+        if healthy is None:
             return None
 
-        image_id = image.get(
-            "system:index"
-        ).getInfo()
-
-    except EEException:
-
+        score, status = calculate_health_score(average)
+        thumbnail = {"region": roi, "dimensions": 1024, "format": "png"}
+        return {
+            "average_ndvi": round(average, 3),
+            "health_score": score,
+            "status": status,
+            "healthy_area": round(healthy * 100, 2),
+            "satellite_image_url": image.visualize(bands=["B4", "B3", "B2"], min=0, max=3000).getThumbURL(thumbnail),
+            "ndvi_image_url": ndvi.visualize(min=0, max=1, palette=["red", "yellow", "green"]).getThumbURL(thumbnail),
+        }
+    except Exception:
+        logger.warning("Earth Engine imagery is unavailable", exc_info=True)
         return None
-
-    if not image_id:
-        return None
-
-    # ----------------------------
-    # Actual Satellite Image Date
-    # ----------------------------
-
-    try:
-
-        image_timestamp = image.get(
-            "system:time_start"
-        ).getInfo()
-
-        satellite_image_date = datetime.fromtimestamp(
-            image_timestamp / 1000
-        ).strftime("%Y-%m-%d")
-
-    except EEException:
-
-        return None
-
-    # ----------------------------
-    # Cloud Percentage
-    # ----------------------------
-
-    try:
-
-        cloud_percentage = image.get(
-            "CLOUDY_PIXEL_PERCENTAGE"
-        ).getInfo()
-
-    except EEException:
-
-        cloud_percentage = None
-
-    # ----------------------------
-    # NDVI
-    # ----------------------------
-
-    ndvi = (
-        image
-        .normalizedDifference(["B8", "B4"])
-        .rename("NDVI")
-        .updateMask(
-            image
-            .normalizedDifference(["B8", "B4"])
-            .gt(0.2)
-        )
-    )
-
-    # ----------------------------
-    # Color Palette
-    # ----------------------------
-
-    ndvi_rgb = ndvi.visualize(
-        min=0,
-        max=1,
-        palette=[
-            "red",
-            "yellow",
-            "green"
-        ]
-    )
-
-    # ----------------------------
-    # Export GeoTIFF
-    # ----------------------------
-
-    geemap.ee_export_image(
-        ndvi,
-        filename="output/ndvi.tif",
-        scale=10,
-        region=roi
-    )
-
-    # ----------------------------
-    # Generate PNG URL
-    # ----------------------------
-
-    url = ndvi_rgb.getThumbURL({
-        "region": roi,
-        "dimensions": 1024,
-        "format": "png"
-    })
-
-    # ----------------------------
-    # Average NDVI
-    # ----------------------------
-
-    stats = ndvi.reduceRegion(
-        reducer=ee.Reducer.mean(),
-        geometry=roi,
-        scale=10,
-        maxPixels=1e9
-    )
-
-    try:
-
-        average_ndvi = stats.get(
-            "NDVI"
-        ).getInfo()
-
-    except EEException:
-
-        return None
-
-    if average_ndvi is None:
-        return None
-
-    # ----------------------------
-    # Health Score
-    # ----------------------------
-
-    score, status = calculate_health_score(
-        average_ndvi
-    )
-
-    # ----------------------------
-    # Healthy Area Percentage
-    # ----------------------------
-
-    healthy_mask = ndvi.gte(0.5)
-
-    healthy_stats = healthy_mask.reduceRegion(
-        reducer=ee.Reducer.mean(),
-        geometry=roi,
-        scale=10,
-        maxPixels=1e9
-    )
-
-    try:
-
-        healthy_mean = healthy_stats.get(
-            "NDVI"
-        ).getInfo()
-
-    except EEException:
-
-        return None
-
-    healthy_percentage = (
-        healthy_mean or 0
-    ) * 100
-
-    # ----------------------------
-    # Result
-    # ----------------------------
-
-    return {
-
-        # Requested date
-        "target_date": target_date,
-
-        # Actual satellite acquisition date
-        "image_date": satellite_image_date,
-
-        # Difference between requested
-        # date and satellite acquisition date
-        "days_difference": abs(
-            (
-                datetime.strptime(
-                    satellite_image_date,
-                    "%Y-%m-%d"
-                )
-                - target_datetime
-            ).days
-        ),
-
-        # Image cloud percentage
-        "cloud_percentage": cloud_percentage,
-
-        # Existing NDVI results
-        "average_ndvi": round(
-            average_ndvi,
-            3
-        ),
-
-        "health_score": score,
-
-        "status": status,
-
-        "healthy_area": round(
-            healthy_percentage,
-            2
-        ),
-
-        # Existing satellite URL
-        "satellite_image_url": "satellite_url",
-
-        # Existing NDVI URL
-        "ndvi_image_url": url
-    }
-
-
-# ============================================================
-# TEST
-# ============================================================
-
-if __name__ == "__main__":
-
-    latitude = 10.7870
-    longitude = 79.1378
-
-    target_date = "2026-08-16"
-
-    result = generate_ndvi(
-        latitude=latitude,
-        longitude=longitude,
-        target_date=target_date,
-        search_days=30,
-        max_cloud_percentage=20
-    )
-
-    print(result)

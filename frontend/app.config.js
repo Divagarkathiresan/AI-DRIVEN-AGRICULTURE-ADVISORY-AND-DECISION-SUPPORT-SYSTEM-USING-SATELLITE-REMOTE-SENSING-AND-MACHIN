@@ -15,6 +15,7 @@ module.exports = {
       // Web map keys are intentionally public; restrict this key by website
       // referrer in Google Cloud Console.
       googleMapsWebApiKey: webGoogleMapsApiKey,
+      hasAndroidGoogleMapsKey: Boolean(androidGoogleMapsApiKey),
     },
     plugins: [
       ...appJson.expo.plugins,

@@ -2,20 +2,19 @@
 Training script for crop disease detection model
 """
 
+import argparse
+
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.optim.lr_scheduler import ReduceLROnPlateau, StepLR
+from torch.optim.lr_scheduler import ReduceLROnPlateau
 import time
-import copy
 import json
 from pathlib import Path
 import matplotlib.pyplot as plt
-from sklearn.metrics import classification_report, confusion_matrix
-import numpy as np
 
-from dataset import create_data_loaders, get_class_weights
-from model import create_model, ModelCheckpoint, get_model_summary
+from .dataset import PROCESSED_DATA, ROOT, create_data_loaders, get_class_weights
+from .model import create_model, ModelCheckpoint, get_model_summary
 
 class Trainer:
     """Training class for crop disease detection model"""
@@ -119,7 +118,7 @@ class Trainer:
         
         # Setup loss function
         if use_class_weights:
-            class_weights = get_class_weights('data')
+            class_weights = get_class_weights(self.train_loader.dataset)
             class_weights = class_weights.to(self.device)
             criterion = nn.CrossEntropyLoss(weight=class_weights)
             print("Using weighted CrossEntropyLoss")
@@ -129,7 +128,7 @@ class Trainer:
         
         # Setup optimizer
         optimizer = optim.Adam(
-            filter(lambda p: p.requires_grad, self.model.parameters()),
+            self.model.parameters(),
             lr=learning_rate,
             weight_decay=weight_decay
         )
@@ -140,8 +139,10 @@ class Trainer:
         )
         
         # Setup model checkpoint
+        Path(checkpoint_path).parent.mkdir(parents=True, exist_ok=True)
         checkpoint = ModelCheckpoint(
             filepath=checkpoint_path,
+            class_names=self.class_names,
             monitor='val_accuracy',
             mode='max'
         )
@@ -205,7 +206,7 @@ class Trainer:
         print(f'Best validation accuracy: {best_acc:.4f}')
         
         # Save training history
-        self.save_training_history()
+        self.save_training_history(ROOT / 'outputs' / 'training_history.json')
         
         return self.model, self.history
     
@@ -267,59 +268,28 @@ class Trainer:
         print(f"Training curves saved to: {save_path}")
 
 def main():
-    """Main training function"""
-    
-    # Configuration
-    config = {
-        'data_dir': 'data',
-        'batch_size': 32,  # Increased for GPU training
-        'num_epochs': 20,
-        'learning_rate': 1e-4,
-        'weight_decay': 1e-4,
-        'fine_tune_epoch': 10,
-        'checkpoint_path': 'models/crop_disease_resnet50.pth'
-    }
-    
-    # Device setup
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    print(f"Using device: {device}")
-    if torch.cuda.is_available():
-        print(f"GPU: {torch.cuda.get_device_name(0)}")
-        print(f"GPU Memory: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GB")
-    
-    # Create data loaders
-    print("Loading dataset...")
-    train_loader, val_loader, test_loader, class_names = create_data_loaders(
-        data_dir=config['data_dir'],
-        batch_size=config['batch_size'],
-        num_workers=0 if device.type == 'cpu' else 2  # Use more workers for GPU
+    parser = argparse.ArgumentParser(description="Train the disease classifier")
+    parser.add_argument("--data-dir", type=Path, default=PROCESSED_DATA)
+    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--fine-tune-epoch", type=int, default=10)
+    parser.add_argument("--checkpoint", type=Path, default=ROOT / "models" / "crop_disease_resnet50.pth")
+    args = parser.parse_args()
+    if args.epochs < 1:
+        parser.error("--epochs must be positive")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    train_loader, val_loader, _, class_names = create_data_loaders(
+        args.data_dir, batch_size=args.batch_size, num_workers=0 if device.type == "cpu" else 2,
     )
-    
-    print(f"Dataset loaded: {len(class_names)} classes")
-    print(f"Classes: {class_names}")
-    
-    # Create model
-    print("Creating model...")
     model = create_model(num_classes=len(class_names), device=device)
     get_model_summary(model)
-    
-    # Create trainer
     trainer = Trainer(model, train_loader, val_loader, class_names, device)
-    
-    # Start training
-    trained_model, history = trainer.train(
-        num_epochs=config['num_epochs'],
-        learning_rate=config['learning_rate'],
-        weight_decay=config['weight_decay'],
-        checkpoint_path=config['checkpoint_path'],
-        fine_tune_epoch=config['fine_tune_epoch']
-    )
-    
-    # Plot training curves
-    trainer.plot_training_curves()
-    
-    print("\nTraining completed successfully!")
-    print(f"Best model saved at: {config['checkpoint_path']}")
+    trainer.train(num_epochs=args.epochs, learning_rate=args.lr, checkpoint_path=args.checkpoint,
+                  fine_tune_epoch=args.fine_tune_epoch)
+    trainer.plot_training_curves(ROOT / "outputs" / "training_curves.png")
+
 
 if __name__ == "__main__":
     main()

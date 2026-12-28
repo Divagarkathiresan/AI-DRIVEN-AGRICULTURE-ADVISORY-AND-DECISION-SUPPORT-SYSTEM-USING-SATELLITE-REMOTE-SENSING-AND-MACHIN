@@ -1,0 +1,10 @@
+{
+  "method": "7-day mean",
+  "holdout_start": "2025-06-24",
+  "holdout_end": "2026-06-23",
+  "typical_error_percent": {
+    "Pepper": 1.53,
+    "Potato": 3.16,
+    "Tomato": 6.68
+  }
+}

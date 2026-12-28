@@ -1,6 +1,6 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { router, useLocalSearchParams } from "expo-router";
+import { Redirect, router } from "expo-router";
 import { Controller, useForm } from "react-hook-form";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { z } from "zod";
@@ -9,6 +9,8 @@ import { Illustration } from "@/components/illustrations";
 import { AppButton, Card, FieldInput } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { sendOtpToPhone, verifyOtpWithBackend } from "@/services/api";
+import { ApiError } from "@/services/api/client";
+import { sessionExpiredMessage } from "@/utils/authSession";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 import type { AccountRole } from "@/types/domain";
@@ -29,6 +31,33 @@ const otpSchema = z.object({
 type PhoneForm = z.infer<typeof phoneSchema>;
 type RegisterForm = z.infer<typeof registerSchema>;
 type OtpForm = z.infer<typeof otpSchema>;
+
+type OtpRequest = Parameters<typeof sendOtpToPhone>[0];
+
+let pendingOtp: OtpRequest | undefined;
+const otpChallenges = new Map<string, { resendAt: number; testCode?: string }>();
+
+async function requestOtp(payload: OtpRequest) {
+  try {
+    const { test_otp, retryAfter } = await sendOtpToPhone(payload);
+    otpChallenges.set(payload.phone, { resendAt: Date.now() + retryAfter * 1000, testCode: test_otp });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 429) {
+      const current = otpChallenges.get(payload.phone);
+      otpChallenges.set(payload.phone, {
+        ...current,
+        resendAt: Date.now() + (error.retryAfterSeconds ?? 60) * 1000,
+      });
+    }
+    throw error;
+  }
+}
+
+
+function openOtp(payload: OtpRequest) {
+  pendingOtp = payload;
+  router.push("/otp");
+}
 
 function AuthShell({ children, title, subtitle, art = "login-farm" }: { children: React.ReactNode; title: string; subtitle: string; art?: "login-farm" | "otp-landscape" }) {
   return (
@@ -55,7 +84,7 @@ function RolePicker({ value, onChange }: { value: AccountRole; onChange: (role: 
         <Pressable
           key={role}
           accessibilityRole="radio"
-          accessibilityState={{ checked: value === role }}
+          aria-checked={value === role}
           style={[styles.roleOption, value === role && styles.selectedRole]}
           onPress={() => onChange(role)}
         >
@@ -67,31 +96,34 @@ function RolePicker({ value, onChange }: { value: AccountRole; onChange: (role: 
 }
 
 export function LoginScreen() {
+  const sessionExpired = useAppStore((state) => state.sessionExpired);
   const toast = useToast();
-  const setAuthenticated = useAppStore((state) => state.setAuthenticated);
+  const sending = useRef(false);
   const { control, handleSubmit, formState } = useForm<PhoneForm>({
     resolver: zodResolver(phoneSchema),
     defaultValues: { phone: "", role: "farmer" },
   });
 
   const onSubmit = async ({ phone, role }: PhoneForm) => {
+    if (sending.current) return;
+    sending.current = true;
     try {
       const phoneNumber = `+91${phone}`;
-      const { test_otp } = await sendOtpToPhone({ phone: phoneNumber, role });
-      if (test_otp) {
-        const session = await verifyOtpWithBackend({ phone: phoneNumber, otp: test_otp });
-        await setAuthenticated(session);
-        router.replace(session.role === "buyer" ? "/buyer-portal" : "/homepage");
-        return;
+      await requestOtp({ phone: phoneNumber, role });
+      openOtp({ phone: phoneNumber, role });
+    } catch (error) {
+      toast.show(error instanceof Error ? error.message : "Unable to send OTP.", "error");
+      if (error instanceof ApiError && error.status === 429) {
+        openOtp({ phone: `+91${phone}`, role });
       }
-      router.push({ pathname: "/otp", params: { phone: phoneNumber, role } });
-    } catch (error: any) {
-      toast.show(error.message || "Unable to send OTP.", "error");
+    } finally {
+      sending.current = false;
     }
   };
 
   return (
     <AuthShell title="Welcome Back! 👋" subtitle="Enter your mobile number to continue">
+      {sessionExpired && <Text accessibilityRole="alert" style={styles.otpErrorText}>{sessionExpiredMessage}</Text>}
       <Controller control={control} name="role" render={({ field }) => (
         <RolePicker value={field.value} onChange={field.onChange} />
       )} />
@@ -110,7 +142,7 @@ export function LoginScreen() {
           />
         )}
       />
-      <AppButton title="Send OTP" loading={formState.isSubmitting} onPress={handleSubmit(onSubmit)} />
+      <AppButton title="Send OTP" loading={formState.isSubmitting} onPress={() => handleSubmit(onSubmit)()} />
       <Text style={styles.securityText}>We will send you a 6 digit OTP on your mobile number</Text>
       <AppButton title="Create Account" variant="ghost" onPress={() => router.push("/register" as never)} />
     </AuthShell>
@@ -119,19 +151,27 @@ export function LoginScreen() {
 
 export function RegisterScreen() {
   const toast = useToast();
+  const sending = useRef(false);
   const { control, handleSubmit, formState } = useForm<RegisterForm>({
     resolver: zodResolver(registerSchema),
     defaultValues: { name: "", phone: "", role: "farmer" },
   });
 
   const onSubmit = async (values: RegisterForm) => {
+    if (sending.current) return;
+    sending.current = true;
     try {
       const phone = `+91${values.phone}`;
-      await sendOtpToPhone({ phone, role: values.role, name: values.name });
+      await requestOtp({ phone, role: values.role, name: values.name });
       toast.show("OTP sent. Verify your phone to create your account.", "success");
-      router.push({ pathname: "/otp" as never, params: { phone, name: values.name, role: values.role } });
-    } catch (error: any) {
-      toast.show(error.message || "Unable to register.", "error");
+      openOtp({ phone, name: values.name, role: values.role });
+    } catch (error) {
+      toast.show(error instanceof Error ? error.message : "Unable to register.", "error");
+      if (error instanceof ApiError && error.status === 429) {
+        openOtp({ phone: `+91${values.phone}`, name: values.name, role: values.role });
+      }
+    } finally {
+      sending.current = false;
     }
   };
 
@@ -162,59 +202,80 @@ export function RegisterScreen() {
           />
         )}
       />
-      <AppButton title="Register" loading={formState.isSubmitting} onPress={handleSubmit(onSubmit)} />
+      <AppButton title="Register" loading={formState.isSubmitting} onPress={() => handleSubmit(onSubmit)()} />
       <AppButton title="Already registered? Login" variant="ghost" onPress={() => router.push("/login" as never)} />
     </AuthShell>
   );
 }
 
 export function OtpScreen() {
-  const { phone, name, role } = useLocalSearchParams<{ phone?: string; name?: string; role?: AccountRole }>();
+  const [otpRequest] = useState(() => pendingOtp);
+  const { phone, name, role } = otpRequest ?? {};
   const toast = useToast();
   const otpInputRef = useRef<TextInput>(null);
   const setAuthenticated = useAppStore((state) => state.setAuthenticated);
+  const pending = useRef(false);
   const [resending, setResending] = useState(false);
+  const phoneNumber = typeof phone === "string" ? phone : "";
+  const selectedRole = role === "buyer" ? "buyer" : "farmer";
+  const [challenge, setChallenge] = useState(() => otpChallenges.get(phoneNumber));
+  const [now, setNow] = useState(Date.now);
+  const remaining = Math.max(0, Math.ceil(((challenge?.resendAt ?? 0) - now) / 1000));
   const { control, handleSubmit, formState, reset } = useForm<OtpForm>({
     resolver: zodResolver(otpSchema),
     defaultValues: { otp: "" },
   });
 
-  const phoneNumber = typeof phone === "string" ? phone : "";
-  const selectedRole = role === "buyer" ? "buyer" : "farmer";
+  useEffect(() => {
+    if (!remaining) return;
+    const timeout = setTimeout(() => setNow(Date.now()), 1000);
+    return () => clearTimeout(timeout);
+  }, [now, remaining]);
 
   const onSubmit = async ({ otp }: OtpForm) => {
-    if (!phoneNumber || resending) return;
+    if (!phoneNumber || pending.current) return;
+    pending.current = true;
     try {
-      const login = await verifyOtpWithBackend({ phone: phoneNumber, otp });
+      const login = await verifyOtpWithBackend({ phone: phoneNumber, otp, ...(name ? { name, role: selectedRole } : {}) });
       await setAuthenticated(login);
+      otpChallenges.delete(phoneNumber);
+      pendingOtp = undefined;
       router.replace(login.role === "buyer" ? "/buyer-portal" : "/homepage");
     } catch (error) {
       toast.show(error instanceof Error ? error.message : "OTP verification failed.", "error");
+    } finally {
+      pending.current = false;
     }
   };
 
   const resend = async () => {
-    if (!phoneNumber || formState.isSubmitting) return;
+    if (!phoneNumber || pending.current || (challenge?.resendAt ?? 0) > Date.now()) return;
+    pending.current = true;
     setResending(true);
     try {
-      await sendOtpToPhone({ phone: phoneNumber, role: selectedRole, name });
+      await requestOtp({ phone: phoneNumber, role: selectedRole, name });
       reset();
       toast.show("A new code has been sent.", "success");
     } catch (error) {
       toast.show(error instanceof Error ? error.message : "Unable to resend OTP.", "error");
     } finally {
+      setChallenge(otpChallenges.get(phoneNumber));
+      setNow(Date.now());
       setResending(false);
+      pending.current = false;
     }
   };
 
+  if (!otpRequest) return <Redirect href="/login" />;
+
   return (
-    <AuthShell title="Verify OTP" subtitle={`Enter the 6 digit code sent to ${phoneNumber || "your phone"}`} art="otp-landscape">
+    <AuthShell title="Verify OTP" subtitle={`Enter the 6 digit code for ${phoneNumber || "your phone"}`} art="otp-landscape">
       <Controller
         control={control}
         name="otp"
         render={({ field, fieldState }) => (
           <>
-            <Pressable onPress={() => otpInputRef.current?.focus()} style={styles.otpBoxes}>
+            <Pressable accessible={false} onPress={() => otpInputRef.current?.focus()} style={styles.otpBoxes}>
               {Array.from({ length: 6 }).map((_, index) => (
                 <View key={index} style={[styles.otpBox, fieldState.error && styles.otpError]}>
                   <Text style={styles.otpDigit}>{field.value?.[index] || ""}</Text>
@@ -230,6 +291,7 @@ export function OtpScreen() {
                 autoComplete="one-time-code"
                 maxLength={6}
                 autoFocus
+                accessibilityLabel="6 digit code"
                 style={styles.otpInputOverlay}
               />
             </Pressable>
@@ -237,8 +299,9 @@ export function OtpScreen() {
           </>
         )}
       />
-      <AppButton title="Verify & Continue" loading={formState.isSubmitting} onPress={handleSubmit(onSubmit)} />
-      <AppButton title="Resend OTP" variant="ghost" loading={resending} onPress={resend} />
+      {challenge?.testCode && <Text style={styles.securityText}>Test code {challenge.testCode}</Text>}
+      <AppButton title="Verify & Continue" loading={formState.isSubmitting} disabled={resending || !phoneNumber} onPress={() => handleSubmit(onSubmit)()} />
+      <AppButton title={remaining > 0 ? `Resend in ${remaining}s` : "Resend OTP"} variant="ghost" loading={resending} disabled={remaining > 0 || formState.isSubmitting || !phoneNumber} onPress={resend} />
       <AppButton title="Back" variant="ghost" onPress={() => router.back()} />
     </AuthShell>
   );

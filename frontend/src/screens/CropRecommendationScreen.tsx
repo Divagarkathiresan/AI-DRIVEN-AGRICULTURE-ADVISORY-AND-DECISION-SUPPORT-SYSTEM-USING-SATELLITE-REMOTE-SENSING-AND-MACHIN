@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { useMutation } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { StyleSheet, Text, View } from "react-native";
@@ -15,14 +15,18 @@ import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 import type { CropPredictionInput } from "@/types/domain";
 
+const numericField = (min: number, max: number) =>
+  z.preprocess((value) => typeof value === "string" && value.trim() === "" ? undefined : value,
+    z.coerce.number({ error: "Enter a number." }).min(min, `Enter at least ${min}.`).max(max, `Enter at most ${max}.`));
+
 const recommendationSchema = z.object({
-  N: z.coerce.number().nonnegative("Required"),
-  P: z.coerce.number().nonnegative("Required"),
-  K: z.coerce.number().nonnegative("Required"),
-  temperature: z.coerce.number(),
-  humidity: z.coerce.number().min(0).max(100),
-  ph: z.coerce.number().min(0).max(14),
-  rainfall: z.coerce.number().nonnegative("Required"),
+  N: numericField(0, 500),
+  P: numericField(0, 500),
+  K: numericField(0, 500),
+  temperature: numericField(-10, 60),
+  humidity: numericField(0, 100),
+  ph: numericField(0, 14),
+  rainfall: numericField(0, 5000),
 });
 
 const fields: { key: keyof Omit<CropPredictionInput, "phone">; label: string; unit: string; placeholder: string }[] = [
@@ -38,12 +42,14 @@ const fields: { key: keyof Omit<CropPredictionInput, "phone">; label: string; un
 type RecommendationForm = z.infer<typeof recommendationSchema>;
 
 export function CropRecommendationScreen() {
+  const { from } = useLocalSearchParams<{ from?: string }>();
   const toast = useToast();
   const auth = useAppStore((state) => state.auth);
   const result = useAppStore((state) => state.predictionResult);
   const setResult = useAppStore((state) => state.setPredictionResult);
   const updateDraft = useAppStore((state) => state.updateFarmDraft);
   const [submitted, setSubmitted] = useState(false);
+  const submitting = useRef(false);
   const { control, handleSubmit, formState } = useForm<RecommendationForm>({
     resolver: zodResolver(recommendationSchema) as never,
     defaultValues: {},
@@ -51,27 +57,31 @@ export function CropRecommendationScreen() {
 
   const mutation = useMutation({
     mutationFn: (values: RecommendationForm) =>
-      predictCrop({
-        ...values,
-        phone: auth.phone || "unknown",
-      }),
+      predictCrop({ ...values, phone: auth.phone || undefined }),
     onSuccess: (data) => {
-      setSubmitted(true);
-      setResult(data);
+      if (useAppStore.getState().auth.accessToken === auth.accessToken) {
+        setSubmitted(true);
+        setResult(data);
+      }
     },
     onError: (error: Error) => toast.show(error.message || "Unable to predict crop.", "error"),
+    onSettled: () => { submitting.current = false; },
   });
+
+  const confidence = typeof result?.confidence === "number" ? Math.round(result.confidence * 100) : null;
 
   const accept = () => {
     if (result?.recommended_crop) {
       updateDraft({ crop_name: result.recommended_crop });
     }
-    router.replace("/add-farm" as never);
+    if (from === "add-farm" && router.canGoBack()) router.back();
+    else router.replace("/add-farm");
   };
 
   const reject = () => {
     setResult(null);
-    router.replace("/add-farm" as never);
+    if (from === "add-farm" && router.canGoBack()) router.back();
+    else router.replace("/add-farm");
   };
 
   return (
@@ -93,7 +103,7 @@ export function CropRecommendationScreen() {
               <FieldInput
                 label={`${field.label} (${field.unit})`}
                 value={String(controllerField.value ?? "")}
-                onChangeText={(value) => controllerField.onChange(value === "" ? undefined : value)}
+                onChangeText={controllerField.onChange}
                 placeholder={field.placeholder}
                 keyboardType="decimal-pad"
                 error={fieldState.error?.message}
@@ -111,7 +121,7 @@ export function CropRecommendationScreen() {
               <FieldInput
                 label={`${field.label} (${field.unit})`}
                 value={String(controllerField.value ?? "")}
-                onChangeText={(value) => controllerField.onChange(value === "" ? undefined : value)}
+                onChangeText={controllerField.onChange}
                 placeholder={field.placeholder}
                 keyboardType="decimal-pad"
                 error={fieldState.error?.message}
@@ -122,7 +132,12 @@ export function CropRecommendationScreen() {
         <AppButton
           title="Get Recommendation"
           loading={mutation.isPending || formState.isSubmitting}
-          onPress={handleSubmit((values) => mutation.mutate(values as RecommendationForm))}
+          onPress={() => handleSubmit((values) => {
+            if (submitting.current) return;
+            submitting.current = true;
+            setSubmitted(false);
+            mutation.mutate(values);
+          })()}
         />
       </Card>
 
@@ -136,24 +151,14 @@ export function CropRecommendationScreen() {
       {submitted && result ? (
         <Card style={styles.resultCard}>
           <Illustration name="smart-advisory" height={160} />
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>Best Match</Text>
-          </View>
           <Text style={styles.resultLabel}>Predicted Crop</Text>
-          <Text style={styles.cropName}>{result.recommended_crop}</Text>
-          <Info label="Confidence" value={`${Math.round((result.confidence ?? 0.92) * 100)}%`} />
-          <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: `${Math.round((result.confidence ?? 0.92) * 100)}%` }]} />
-          </View>
-          <Info label="Suitable Soil" value={result.suitable_soil || "Loamy, balanced soil"} />
-          <Info label="Suitable Temperature" value={result.suitable_temperature || "Model-compatible range"} />
-          <Info label="Suitable Rainfall" value={result.suitable_rainfall || "Model-compatible rainfall"} />
-          <View style={styles.reasons}>
-            <Text style={styles.infoLabel}>Why this crop?</Text>
-            {(result.reasons || []).map((reason) => (
-              <Text key={reason} style={styles.reasonText}>• {reason}</Text>
-            ))}
-          </View>
+          <Text style={styles.cropName}>{result.recommended_crop || "Unavailable"}</Text>
+          <Info label="Confidence" value={confidence === null ? "Unavailable" : `${confidence}%`} />
+          {confidence !== null && (
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${confidence}%` }]} />
+            </View>
+          )}
           <View style={styles.actions}>
             <AppButton title="I am OK" onPress={accept} style={styles.action} />
             <AppButton title="No" variant="secondary" onPress={reject} style={styles.action} />
@@ -211,18 +216,6 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     marginTop: 2,
   },
-  badge: {
-    alignSelf: "flex-start",
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    backgroundColor: palette.lightGreen,
-  },
-  badgeText: {
-    color: palette.primary,
-    fontWeight: "900",
-    fontSize: 12,
-  },
   progressTrack: {
     height: 10,
     borderRadius: 999,
@@ -262,14 +255,6 @@ const styles = StyleSheet.create({
   infoValue: {
     color: palette.muted,
     fontWeight: "700",
-  },
-  reasons: {
-    gap: 6,
-  },
-  reasonText: {
-    color: palette.muted,
-    lineHeight: 20,
-    fontWeight: "600",
   },
   actions: {
     flexDirection: "row",

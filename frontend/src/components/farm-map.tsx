@@ -4,7 +4,7 @@ export type FarmMapLocation = {
 };
 
 export type FarmMapProps = {
-  location: FarmMapLocation;
+  location: FarmMapLocation | null;
   onLocationChange: (latitude: number, longitude: number) => void;
 };
 

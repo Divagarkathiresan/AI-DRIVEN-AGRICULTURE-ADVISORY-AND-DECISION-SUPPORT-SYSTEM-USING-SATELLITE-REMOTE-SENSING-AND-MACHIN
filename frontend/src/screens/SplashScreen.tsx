@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { router } from "expo-router";
+import React, { useMemo, useState } from "react";
+import { Redirect, router } from "expo-router";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronRight, Leaf } from "lucide-react-native";
 
@@ -12,18 +12,15 @@ const slides = [
   { image: "welcome-farm" as const, title: "Grow Better.\nFarm Smarter.\nLive Better.", copy: "Let AI guide you to better decisions and higher yields." },
   { image: "crop-recommendation" as const, title: "AI-Powered Crop Recommendations", copy: "Get the best crop suggestions based on your soil, weather & environment." },
   { image: "smart-advisory" as const, title: "Smart Advisory for Every Step", copy: "Personalized advice on irrigation, fertilization, pest control & more." },
-  { image: "market-prices" as const, title: "Track Prices. Maximize Profit.", copy: "Stay updated with real-time market prices and sell at the best time." },
+  { image: "market-prices" as const, title: "Track Prices. Maximize Profit.", copy: "See the latest available district prices and estimates." },
 ];
 
 export function SplashScreen() {
   const auth = useAppStore((state) => state.auth);
+  const needsLogin = useAppStore((state) => state.needsLogin);
   const [index, setIndex] = useState(0);
   const slide = slides[index];
   const isLast = index === slides.length - 1;
-
-  useEffect(() => {
-    if (auth.isAuthenticated) router.replace(auth.role === "buyer" ? "/buyer-portal" : "/homepage");
-  }, [auth.isAuthenticated, auth.role]);
 
   const goNext = () => {
     if (isLast) router.replace("/login" as never);
@@ -34,6 +31,9 @@ export function SplashScreen() {
     () => slides.map((_, item) => <View key={item} style={[styles.dot, item === index && styles.activeDot]} />),
     [index],
   );
+
+  if (auth.isAuthenticated) return <Redirect href={auth.role === "buyer" ? "/buyer-portal" : "/homepage"} />;
+  if (needsLogin) return <Redirect href="/login" />;
 
   return (
     <View style={styles.container}>

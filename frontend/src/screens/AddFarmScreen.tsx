@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { router } from "expo-router";
+import * as Location from "expo-location";
+import { router, useFocusEffect } from "expo-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm, useWatch } from "react-hook-form";
-import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { z } from "zod";
 
 import { FarmMap } from "@/components/farm-map";
@@ -14,275 +15,205 @@ import { farmerFarmsKey } from "@/hooks/use-farmer-data";
 import { createFarm } from "@/services/api";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
-import type { FarmFormValues } from "@/types/domain";
+import { calendarDay } from "@/utils/farmDates";
+import { parseCoordinate, parseFarmLocation } from "@/utils/farmInputs";
 
-type LocationModule = typeof import("expo-location");
-
-const getLocation = (): LocationModule | null => {
-  try {
-    return require("expo-location") as LocationModule;
-  } catch {
-    return null;
-  }
-};
+const emptyLocation = { latitude: "", longitude: "" };
 
 const farmSchema = z.object({
   user_id: z.string().min(1),
-  farm_name: z.string().min(2, "Enter farm name"),
-  crop_name: z.string().min(1, "Enter or suggest crop name"),
+  farm_name: z.string().trim().min(2, "Enter farm name").max(100, "Use at most 100 characters."),
+  crop_name: z.string().trim().min(1, "Enter or suggest crop name").max(100, "Use at most 100 characters."),
   area: z.object({
-    value: z.coerce.number().positive("Area must be greater than 0"),
+    value: z.string().trim().refine((value) => Number.isFinite(Number(value)) && Number(value) > 0, "Area must be greater than 0").transform(Number),
     unit: z.enum(["acre", "hectare"]),
   }),
   location: z.object({
-    latitude: z.coerce.number().min(-90, "Latitude must be between -90 and 90").max(90, "Latitude must be between -90 and 90"),
-    longitude: z.coerce.number().min(-180, "Longitude must be between -180 and 180").max(180, "Longitude must be between -180 and 180"),
-  }),
-  soil_type: z.string().optional(),
-  irrigation_type: z.string().optional(),
-  planting_date: z.string().optional(),
-  description: z.string().optional(),
+    latitude: z.string().refine((value) => parseCoordinate(value, 90) !== null, "Enter a latitude between −90 and 90."),
+    longitude: z.string().refine((value) => parseCoordinate(value, 180) !== null, "Enter a longitude between −180 and 180."),
+  }).superRefine((value, context) => {
+    if (parseCoordinate(value.latitude, 90) === 0 && parseCoordinate(value.longitude, 180) === 0) {
+      context.addIssue({ code: "custom", path: ["latitude"], message: "Choose a farm location other than 0, 0." });
+    }
+  }).transform((value) => ({ latitude: Number(value.latitude), longitude: Number(value.longitude) })),
+  soil_type: z.string().trim().max(100, "Use at most 100 characters.").optional(),
+  irrigation_type: z.string().trim().max(100, "Use at most 100 characters.").optional(),
+  planting_date: z.string().trim().refine((value) => !value || calendarDay(value) !== null, "Enter a valid date in YYYY-MM-DD format.").optional(),
+  description: z.string().trim().max(2000, "Use at most 2000 characters.").optional(),
 });
+
+type FormInput = z.input<typeof farmSchema>;
 
 export function AddFarmScreen() {
   const toast = useToast();
   const auth = useAppStore((state) => state.auth);
-  const draft = useAppStore((state) => state.addFarmDraft);
-  const prediction = useAppStore((state) => state.predictionResult);
-  const updateDraft = useAppStore((state) => state.updateFarmDraft);
-  const resetDraft = useAppStore((state) => state.resetFarmDraft);
   const queryClient = useQueryClient();
-  const [locationDenied, setLocationDenied] = useState(false);
-  const [success, setSuccess] = useState(false);
-
-  const defaults = useMemo(
-    () => ({
+  const [gpsPending, setGpsPending] = useState(false);
+  const locationRevision = useRef(0);
+  const gpsRequest = useRef(false);
+  const submitting = useRef(false);
+  const submitted = useRef(false);
+  const [defaults] = useState(() => {
+    const draft = useAppStore.getState().addFarmDraft;
+    return {
       ...draft,
-      user_id: draft.user_id || auth.userId || auth.phone,
-      crop_name: prediction?.recommended_crop || draft.crop_name,
-    }),
-    [auth.phone, auth.userId, draft, prediction?.recommended_crop],
-  );
-
-  const { control, handleSubmit, reset, getValues, setValue, formState } = useForm<FarmFormValues>({
-    resolver: zodResolver(farmSchema) as never,
+      user_id: auth.userId,
+      location: draft.location ?? emptyLocation,
+      soil_type: draft.soil_type ?? "",
+      irrigation_type: draft.irrigation_type ?? "",
+      planting_date: draft.planting_date ?? "",
+      description: draft.description ?? "",
+    };
+  });
+  const { control, handleSubmit, subscribe, getValues, setValue, formState } = useForm<FormInput, unknown, z.output<typeof farmSchema>>({
+    resolver: zodResolver(farmSchema),
     defaultValues: defaults,
   });
-  const selectedLocation = useWatch({ control, name: "location" });
 
-  useEffect(() => {
-    reset(defaults);
-  }, [defaults, reset]);
+  const coordinateFields = useWatch({ control, name: "location" });
+  const selectedLocation = parseFarmLocation(coordinateFields?.latitude ?? "", coordinateFields?.longitude ?? "");
 
-  const requestLocation = useCallback(async () => {
-  try {
-    setLocationDenied(false);
+  useFocusEffect(useCallback(() => {
+    const draftCrop = useAppStore.getState().addFarmDraft.crop_name;
+    if (draftCrop !== getValues("crop_name")) setValue("crop_name", draftCrop);
+    return () => { locationRevision.current += 1; };
+  }, [getValues, setValue]));
 
-    let latitude = 0;
-    let longitude = 0;
-
-    if (Platform.OS === "web") {
-      const position = await new Promise<GeolocationPosition>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(
-          resolve,
-          reject,
-          {
-            enableHighAccuracy: true,
-            timeout: 15000,
-            maximumAge: 0,
-          }
-        );
+  useEffect(() => subscribe({
+    formState: { values: true },
+    callback: ({ values }) => {
+      if (submitted.current || useAppStore.getState().auth.accessToken !== auth.accessToken) return;
+      const location = values.location;
+      useAppStore.getState().updateFarmDraft({
+        ...values,
+        location: location?.latitude || location?.longitude ? location : null,
       });
-
-      latitude = position.coords.latitude;
-      longitude = position.coords.longitude;
-    } else {
-      const locationModule = getLocation();
-      if (!locationModule) {
-        setLocationDenied(true);
-        return;
-      }
-
-      const { status } = await locationModule.requestForegroundPermissionsAsync();
-
-      if (status !== "granted") {
-        setLocationDenied(true);
-        return;
-      }
-
-      let location = null;
-
-      // Try 3 times because iOS may initially return kCLErrorLocationUnknown
-      for (let i = 0; i < 3; i++) {
-        try {
-          location = await locationModule.getCurrentPositionAsync({
-            accuracy: locationModule.Accuracy.High,
-          });
-
-          if (location) break;
-        } catch (err) {
-          console.log(`Location attempt ${i + 1} failed`, err);
-
-          if (i < 2) {
-            await new Promise((resolve) => setTimeout(resolve, 2000));
-          }
-        }
-      }
-
-      // Fallback to last known location
-      if (!location) {
-        location = await locationModule.getLastKnownPositionAsync();
-      }
-
-      if (!location) {
-        throw new Error("Unable to determine location.");
-      }
-
-      latitude = location.coords.latitude;
-      longitude = location.coords.longitude;
-    }
-
-    updateDraft({
-      location: {
-        latitude,
-        longitude,
-      },
-    });
-    setValue("location.latitude", latitude, { shouldDirty: true, shouldValidate: true });
-    setValue("location.longitude", longitude, { shouldDirty: true, shouldValidate: true });
-    } catch (error) {
-      console.log("Location Error:", error);
-
-      toast.show(
-        "Unable to determine your current location. You can enter it manually.",
-        "error"
-      );
-    }
-  }, [setValue, updateDraft, toast]);
-
-  const setFarmLocation = useCallback(
-    (latitude: number, longitude: number) => {
-      const location = { latitude, longitude };
-      updateDraft({ location });
-      setValue("location", location, { shouldDirty: true, shouldValidate: true });
     },
-    [setValue, updateDraft],
-  );
+  }), [auth.accessToken, subscribe]);
 
-  useEffect(() => {
-  const timeout = setTimeout(() => {
-    requestLocation().catch(() => setLocationDenied(true));
-  }, 0);
+  const setFarmLocation = useCallback((latitude: number, longitude: number) => {
+    locationRevision.current += 1;
+    setValue("location", { latitude: String(latitude), longitude: String(longitude) }, { shouldDirty: true, shouldValidate: true });
+  }, [setValue]);
 
-    return () => clearTimeout(timeout);
-  }, [requestLocation]);
+  const requestLocation = async () => {
+    if (gpsRequest.current) return;
+    gpsRequest.current = true;
+    setGpsPending(true);
+    const revision = ++locationRevision.current;
+    try {
+      let coordinates: { latitude: number; longitude: number };
+      if (Platform.OS === "web") {
+        if (!navigator.geolocation) throw new Error("GPS is unavailable.");
+        const position = await new Promise<GeolocationPosition>((resolve, reject) =>
+          navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000 }));
+        coordinates = position.coords;
+      } else {
+        const { granted } = await Location.requestForegroundPermissionsAsync();
+        if (!granted) throw new Error("Location permission was denied.");
+        if (revision !== locationRevision.current) return;
+        const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
+          .catch(() => Location.getLastKnownPositionAsync({ maxAge: 5 * 60 * 1000, requiredAccuracy: 100 }));
+        if (!position) throw new Error("GPS is unavailable.");
+        coordinates = position.coords;
+      }
+      if (revision === locationRevision.current) setFarmLocation(coordinates.latitude, coordinates.longitude);
+    } catch {
+      if (revision === locationRevision.current) toast.show("Current location is unavailable. Enter coordinates manually.", "error");
+    } finally {
+      gpsRequest.current = false;
+      setGpsPending(false);
+    }
+  };
 
   const mutation = useMutation({
     mutationFn: createFarm,
     onSuccess: () => {
+      if (useAppStore.getState().auth.accessToken !== auth.accessToken) return;
+      submitted.current = true;
+      useAppStore.getState().resetFarmDraft(auth.userId);
       void queryClient.invalidateQueries({ queryKey: farmerFarmsKey(auth.userId) });
-      setSuccess(true);
       toast.show("Farm saved successfully.", "success");
-      resetDraft(auth.userId || auth.phone);
-      setTimeout(() => router.replace("/farms" as never), 850);
+      router.replace("/farms");
     },
-    onError: (error: Error) => toast.show(error.message || "Unable to save farm.", "error"),
+    onError: (error) => toast.show(error.message || "Unable to save farm.", "error"),
+    onSettled: () => { submitting.current = false; },
   });
 
-  const suggestCrop = () => {
-    updateDraft(getValues());
-    router.push("/predict-crop" as never);
-  };
+  const save = () => handleSubmit((payload) => {
+    if (submitting.current || submitted.current) return;
+    submitting.current = true;
+    const idempotencyKey = useAppStore.getState().getFarmSubmissionKey(JSON.stringify(payload));
+    mutation.mutate({ payload, idempotencyKey });
+  })();
 
   return (
     <AppScreen withNav>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.form}>
-        <SectionHeader title="Add Farm" caption="Choose your farm location by tapping the map, using GPS, or entering coordinates." />
-        {success ? (
-          <Card style={styles.successCard}>
-            <Text style={styles.successIcon}>✓</Text>
-            <Text style={styles.successText}>Farm saved</Text>
-          </Card>
-        ) : null}
-
+        <SectionHeader title="Add Farm" caption="Set your farm location using GPS or coordinates." />
         <Card style={styles.formCard}>
           <Controller control={control} name="farm_name" render={({ field, fieldState }) => (
-            <FieldInput label="Farm Name" value={field.value} onChangeText={field.onChange} error={fieldState.error?.message} />
+            <FieldInput label="Farm Name" maxLength={100} value={field.value} onChangeText={field.onChange} error={fieldState.error?.message} />
           )} />
-
           <Controller control={control} name="crop_name" render={({ field, fieldState }) => (
-            <FieldInput
-              label="Crop Name"
-              value={field.value}
-              onChangeText={field.onChange}
-              error={fieldState.error?.message}
-              right={<AppButton title="Suggest" variant="secondary" icon={<Text style={styles.suggestIcon}>AI</Text>} onPress={suggestCrop} style={styles.suggestButton} />}
-            />
+            <FieldInput label="Crop Name" maxLength={100} value={field.value} onChangeText={field.onChange} error={fieldState.error?.message}
+              right={<AppButton title="Suggest" variant="secondary" icon={<Text style={styles.suggestIcon}>AI</Text>} onPress={() => router.push({ pathname: "/predict-crop", params: { from: "add-farm" } })} style={styles.suggestButton} />} />
           )} />
 
           <View style={styles.row}>
             <Controller control={control} name="area.value" render={({ field, fieldState }) => (
-              <FieldInput
-                label="Area"
-                value={String(field.value || "")}
-                onChangeText={field.onChange}
-                keyboardType="decimal-pad"
-                error={fieldState.error?.message}
-                style={styles.flexInput}
-              />
+              <FieldInput label="Area" value={field.value} onChangeText={field.onChange} keyboardType="decimal-pad" error={fieldState.error?.message} style={styles.flexInput} />
             )} />
             <Controller control={control} name="area.unit" render={({ field }) => (
-              <FieldInput label="Unit" value={field.value} onChangeText={field.onChange} style={styles.unitInput} />
+              <View style={styles.unitField} accessibilityRole="radiogroup" accessibilityLabel="Area unit">
+                <Text style={styles.locationHint}>Area unit</Text>
+                <View style={styles.row}>
+                  {(["acre", "hectare"] as const).map((unit) => (
+                    <Pressable key={unit} accessibilityRole="radio" aria-checked={field.value === unit}
+                      onPress={() => field.onChange(unit)} style={[styles.unitChoice, field.value === unit && styles.selectedUnit]}>
+                      <Text style={styles.locationTitle}>{unit === "acre" ? "Acre" : "Hectare"}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
             )} />
           </View>
 
-          <Controller control={control} name="soil_type" render={({ field }) => (
-            <FieldInput label="Soil Type" value={field.value} onChangeText={field.onChange} />
+          <Controller control={control} name="soil_type" render={({ field, fieldState }) => (
+            <FieldInput label="Soil Type" maxLength={100} error={fieldState.error?.message} value={field.value} onChangeText={field.onChange} />
           )} />
-          <Controller control={control} name="irrigation_type" render={({ field }) => (
-            <FieldInput label="Irrigation Type" value={field.value} onChangeText={field.onChange} />
+          <Controller control={control} name="irrigation_type" render={({ field, fieldState }) => (
+            <FieldInput label="Irrigation Type" maxLength={100} error={fieldState.error?.message} value={field.value} onChangeText={field.onChange} />
           )} />
-          <Controller control={control} name="planting_date" render={({ field }) => (
-            <FieldInput label="Planting Date" placeholder="YYYY-MM-DD" value={field.value} onChangeText={field.onChange} />
+          <Controller control={control} name="planting_date" render={({ field, fieldState }) => (
+            <FieldInput label="Planting Date" placeholder="YYYY-MM-DD" value={field.value} onChangeText={field.onChange} error={fieldState.error?.message} />
           )} />
-          <Controller control={control} name="description" render={({ field }) => (
-            <FieldInput label="Description" value={field.value} onChangeText={field.onChange} multiline />
+          <Controller control={control} name="description" render={({ field, fieldState }) => (
+            <FieldInput label="Description" maxLength={2000} error={fieldState.error?.message} value={field.value} onChangeText={field.onChange} multiline />
           )} />
 
           <View style={styles.locationSection}>
             <View style={styles.locationHeader}>
-              <View>
+              <View style={styles.flexInput}>
                 <Text style={styles.locationTitle}>Farm Location</Text>
-                <Text style={styles.locationHint}>{locationDenied ? "Tap the map or enter coordinates manually." : "Tap the map, use GPS, or edit coordinates manually."}</Text>
+                <Text style={styles.locationHint}>{selectedLocation ? "Farm location selected" : "No location chosen"}</Text>
               </View>
-              <AppButton title="Use GPS" variant="secondary" onPress={requestLocation} style={styles.gpsButton} />
+              <AppButton title="Use GPS" variant="secondary" loading={gpsPending} onPress={requestLocation} style={styles.gpsButton} />
             </View>
             <View style={styles.row}>
-              <Controller control={control} name="location.latitude" render={({ field, fieldState }) => (
-                <FieldInput
-                  label="Latitude"
-                  value={String(field.value ?? "")}
-                  onChangeText={field.onChange}
-                  keyboardType="decimal-pad"
-                  error={fieldState.error?.message}
-                  style={styles.flexInput}
-                />
-              )} />
-              <Controller control={control} name="location.longitude" render={({ field, fieldState }) => (
-                <FieldInput
-                  label="Longitude"
-                  value={String(field.value ?? "")}
-                  onChangeText={field.onChange}
-                  keyboardType="decimal-pad"
-                  error={fieldState.error?.message}
-                  style={styles.flexInput}
-                />
-              )} />
+              {(["latitude", "longitude"] as const).map((name) => (
+                <Controller key={name} control={control} name={`location.${name}`} render={({ field, fieldState }) => (
+                  <FieldInput label={name === "latitude" ? "Latitude" : "Longitude"} value={field.value}
+                    onChangeText={(value) => { locationRevision.current += 1; field.onChange(value); }}
+                    keyboardType={Platform.OS === "ios" ? "numbers-and-punctuation" : "default"}
+                    error={fieldState.error?.message} style={styles.flexInput} />
+                )} />
+              ))}
             </View>
             <FarmMap location={selectedLocation} onLocationChange={setFarmLocation} />
           </View>
 
-          <AppButton title="Save Farm" loading={mutation.isPending || formState.isSubmitting} onPress={handleSubmit((values) => mutation.mutate(values as FarmFormValues))} />
+          <AppButton title="Save Farm" loading={mutation.isPending || formState.isSubmitting} onPress={save} />
         </Card>
       </KeyboardAvoidingView>
     </AppScreen>
@@ -305,15 +236,14 @@ const styles = StyleSheet.create({
     minWidth: 0,
     flex: 1,
   },
-  unitInput: {
-    width: 118,
-    minWidth: 100,
-  },
   suggestButton: {
     minHeight: 44,
     borderRadius: 14,
     marginRight: 5,
   },
+  unitField: { gap: 6 },
+  unitChoice: { minHeight: 44, justifyContent: "center", paddingHorizontal: 10, borderWidth: 1, borderColor: palette.border, borderRadius: 14 },
+  selectedUnit: { backgroundColor: palette.lightGreen, borderColor: palette.primary },
   locationSection: {
     gap: 12,
     borderRadius: 18,
@@ -391,20 +321,5 @@ const styles = StyleSheet.create({
     textAlign: "center",
     lineHeight: 22,
     fontWeight: "600",
-  },
-  successCard: {
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: "rgba(234, 247, 232, 0.66)",
-  },
-  successIcon: {
-    color: palette.primary,
-    fontSize: 34,
-    fontWeight: "900",
-  },
-  successText: {
-    color: palette.primary,
-    fontWeight: "900",
-    fontSize: 18,
   },
 });

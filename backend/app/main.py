@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from .auth import _jwt_secret
 from .routes import disease_router, router
@@ -36,6 +37,7 @@ default_origins = ",".join(
     f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (8081, 19006, 3000)
 )
 app.add_middleware(RequestBodyLimit)
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
 
 app.include_router(router)
 app.include_router(disease_router)

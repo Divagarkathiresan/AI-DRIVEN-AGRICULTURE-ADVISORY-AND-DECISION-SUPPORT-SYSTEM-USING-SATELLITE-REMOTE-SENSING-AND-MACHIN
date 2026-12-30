@@ -1,5 +1,6 @@
 from bson import ObjectId
 
+from app import farmer_recommendations
 from app.database import connection
 
 
@@ -45,3 +46,20 @@ def test_same_coordinate_cells_give_same_score_and_distance_band(api, account):
     assert api.post(f"{url}/requests/{nearby.upper()}", headers=headers).status_code == 200
     assert api.post(f"{url}/requests/{nearby}", headers=headers).status_code == 409
     assert api.post(f"{url}/requests/{mine.upper()}/accept", headers=nearby_headers).status_code == 200
+
+
+def test_suggestions_are_capped_but_keep_connections(api, account, monkeypatch):
+    monkeypatch.setattr(farmer_recommendations, "MAX_SUGGESTIONS", 2)
+    mine, headers = account("Current", previous_crops=["Rice"])
+    for number in range(3):
+        account(f"Match {number}", previous_crops=["Rice"])
+    pending, sender = account("Zero match", previous_crops=["Pepper"])
+    assert api.post(f"/farmer-connect/requests/{mine}", headers=sender).status_code == 200
+    farmers = api.get("/farmer-connect/recommendations", headers=headers).json()["farmers"]
+    assert len(farmers) == 3
+    assert farmers[-1]["id"] == pending and farmers[-1]["connection_status"] == "accept"
+
+    # A connection that ranks high must not use up a suggestion.
+    assert api.post(f"/farmer-connect/requests/{farmers[0]['id']}", headers=headers).status_code == 200
+    statuses = [farmer["connection_status"] for farmer in api.get("/farmer-connect/recommendations", headers=headers).json()["farmers"]]
+    assert sorted(statuses) == ["accept", "connect", "connect", "requested"]

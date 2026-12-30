@@ -142,6 +142,7 @@ def test_test_phone_loads_original_profile_and_farms(api, monkeypatch):
     assert session["userId"] == str(farmer.inserted_id)
     assert assert_status(api.get("/auth/me", headers=headers), 200) == {
         "userId": str(farmer.inserted_id), "phone": phone, "role": "farmer", "name": "Original Test Farmer",
+        "discovery_enabled": True,
     }
     farms = assert_status(api.get("/farms", headers=headers), 200)["farms"]
     assert {farm["_id"] for farm in farms} == {str(farm_id) for farm_id in farm_ids}
@@ -414,3 +415,56 @@ def test_mandi_prices_still_average_and_do_not_log_payload(api, account, monkeyp
     assert result == {"price": 20}
     assert len(requests_to_mandi) == 1 and "district=Private+district" in requests_to_mandi[0]
     assert all(term not in caplog.text for term in ("Private district", "Private variety", "Third-party payload"))
+
+
+def test_reserved_listing_stays_the_same_product(api, account):
+    _, farmer = account("Farmer")
+    _, buyer = account("Buyer", role="buyer", phone=BUYER)
+    listing = assert_status(api.post(f"{BASE}/listings", headers=farmer, json=listing_data(quantity=10)), 201)
+    assert listing["reserved"] == 0
+    order = assert_status(submit(api, buyer, listing, 4), 201)
+    listed = assert_status(api.get(f"{BASE}/listings", headers=farmer), 200)["items"][0]
+    assert (listed["quantity"], listed["reserved"]) == (6, 4)
+
+    fields = {key: value for key, value in listing_data(quantity=6).items() if key != "image"}
+    url = f"{BASE}/listings/{listing['id']}"
+    for change_ in ({"crop_name": "Potato"}, {"variety": "Cherry"}, {"quality": "Grade B"}, {"unit": "g"}):
+        assert_status(api.put(url, headers=farmer, json={**fields, **change_, "version": listed["version"]}), 409)
+    edited = assert_status(api.put(url, headers=farmer, json={**fields, "price": 30, "version": listed["version"]}), 200)
+    assert_status(change(api, buyer, order, "Cancelled"), 200)
+    assert stock(api, farmer) == 10
+    renamed = {**fields, "crop_name": "Potato", "version": edited["version"] + 1}
+    assert assert_status(api.put(url, headers=farmer, json=renamed), 200)["crop_name"] == "Potato"
+
+
+def test_order_is_refused_if_the_listing_became_another_product(api, account):
+    _, farmer = account("Farmer")
+    _, buyer = account("Buyer", role="buyer", phone=BUYER)
+    listing = assert_status(api.post(f"{BASE}/listings", headers=farmer, json=listing_data()), 201)
+    fields = {key: value for key, value in listing_data().items() if key != "image"}
+    assert_status(api.put(f"{BASE}/listings/{listing['id']}", headers=farmer,
+                          json={**fields, "crop_name": "Potato", "version": 1}), 200)
+    order = {
+        "listing_id": listing["id"], "quantity": 1, "expected_price": listing["price"], "expected_unit": "kg",
+        "expected_variety": "Roma", "expected_quality": "Grade A",
+        "delivery_address": "12 Market Road, Coimbatore", "request_id": uuid4().hex,
+    }
+    assert_status(api.post(f"{BASE}/orders", headers=buyer, json={**order, "expected_crop_name": "Tomato"}), 409)
+    placed = assert_status(api.post(f"{BASE}/orders", headers=buyer, json={**order, "expected_crop_name": "Potato"}), 201)
+    # A repeat after the listing changes again still returns the same order.
+    connection.crop_listings.update_one({}, {"$set": {"variety": "Other"}})
+    repeat = api.post(f"{BASE}/orders", headers=buyer, json={**order, "expected_crop_name": "Potato"})
+    assert assert_status(repeat, 201)["id"] == placed["id"]
+
+
+def test_unread_notification_count_covers_every_page(api, account):
+    identifier, headers = account("Farmer")
+    connection.order_notifications.insert_many([
+        {"recipient_id": identifier, "order_id": "x", "status": "Pending", "title": "New order", "message": "Text",
+         "read": False, "created_at": datetime.now(timezone.utc)} for _ in range(25)
+    ])
+    page = assert_status(api.get(f"{BASE}/notifications", headers=headers), 200)
+    assert len(page["items"]) == 24 and page["unread_count"] == 25
+    assert_status(api.patch(f"{BASE}/notifications/read", headers=headers,
+                            json={"ids": [item["id"] for item in page["items"]]}), 204)
+    assert assert_status(api.get(f"{BASE}/notifications", headers=headers), 200)["unread_count"] == 1

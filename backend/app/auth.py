@@ -1,6 +1,7 @@
 """JWT creation and FastAPI dependencies for application authentication."""
 
 import os
+import secrets
 from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
 from urllib.parse import urlsplit
@@ -29,6 +30,8 @@ class CurrentUser(BaseModel):
     user_id: str
     local_test: bool = False
     legacy_farm_owner: str | None = None
+    session_id: str | None = None
+    expires_at: int = 0
 
     @property
     def farm_owner_ids(self) -> tuple[str, ...]:
@@ -53,6 +56,7 @@ def create_access_token(user_id: str, *, local_test: bool = False) -> str:
         "userId": user_id,
         "iat": now,
         "exp": now + timedelta(minutes=expires_in_minutes),
+        "sid": secrets.token_urlsafe(12),
     }
     if local_test:
         payload["local_test"] = True
@@ -77,7 +81,12 @@ def get_current_user(
         user_id = payload.get("userId")
         if payload.get("purpose") or not isinstance(user_id, str) or not user_id:
             raise unauthorized
-        return CurrentUser(user_id=user_id, local_test=payload.get("local_test") is True)
+        # Tokens issued before logout reached the server have no "sid". Their times identify them.
+        session_id = str(payload.get("sid") or f"{payload.get('iat')}-{payload.get('exp')}")
+        return CurrentUser(
+            user_id=user_id, local_test=payload.get("local_test") is True,
+            session_id=session_id, expires_at=int(payload.get("exp") or 0),
+        )
     except jwt.PyJWTError:
         raise unauthorized
 
@@ -118,6 +127,8 @@ def get_account(request: Request, current_user: CurrentUser = Depends(get_curren
     if not account or ((current_user.local_test or account.get("local_test"))
                        and not local_test_login_enabled(request)):
         raise HTTPException(status_code=401, detail="Account not found")
+    if any(session["id"] == current_user.session_id for session in account.get("revoked_sessions", ())):
+        raise HTTPException(status_code=401, detail="This session has ended. Please log in again.")
     if (current_user.local_test and not account.get("local_test")
             and LOCAL_TEST_PHONE_ROLES.get(account.get("phone")) != account_role(account)):
         raise HTTPException(status_code=401, detail="Test account is no longer enabled")

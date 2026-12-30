@@ -42,6 +42,10 @@ def get_farms_by_user(owner_ids: tuple[str, ...]):
     for farm in farms:
         farm["_id"] = str(farm["_id"])
         farm["user_id"] = str(farm["user_id"])
+        area = farm.get("area")
+        if isinstance(area, dict) and isinstance(area.get("unit"), str):
+            # Older farms can say "Acres". The app only knows "acre" and "hectare".
+            area["unit"] = area["unit"].strip().lower().removesuffix("s")
         result.append(farm)
     return result
 
@@ -103,3 +107,14 @@ def save_carbon_report(report: dict):
 
 def get_carbon_reports_by_farm(farm_id: str):
     return list(connection.carbon_reports_collection.find({"farm_id": farm_id}, {"_id": 0}).sort("created_at", -1).limit(1))
+
+
+def get_irrigation_reports_by_range(farm_id: str, start_date: str, end_date: str):
+    reports = {}
+    cursor = connection.irrigation_reports_collection.find(
+        {"farm_id": farm_id, "report_date": {"$gte": start_date, "$lte": end_date}},
+        {"current": 0},
+    ).sort(IRRIGATION_ORDER)
+    for report in cursor:
+        reports.setdefault(report["report_date"], report)
+    return reports

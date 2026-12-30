@@ -40,7 +40,7 @@ conversations = None
 chat_messages = None
 farmer_connections = None
 
-def connect():
+def connect(*, create_indexes=True):
     global client, users_collection, predictions_collection, otp_collection, farms_collection, otp_ip_limits, irrigation_reports_collection, market_prices_collection, carbon_reports_collection
     global crop_listings, buyer_orders, order_notifications, equipment_listings, conversations, chat_messages, farmer_connections
     if not MONGODB_URI or not DATABASE_NAME:
@@ -69,6 +69,11 @@ def connect():
     conversations = db.get_collection("conversations", codec_options=utc)
     chat_messages = db.get_collection("chat_messages", codec_options=utc)
     farmer_connections = db.get_collection("farmer_connections", codec_options=utc)
+    if create_indexes:
+        prepare_indexes()
+
+
+def prepare_indexes():
     create_index(carbon_reports_collection, "farm_id", unique=True)
     irrigation_index = create_index(irrigation_reports_collection, IRRIGATION_DATE_INDEX, unique=True)
     if not irrigation_index:
@@ -84,6 +89,7 @@ def connect():
     )
     create_index(users_collection, [("phone", 1), ("_id", 1)])
     create_index(farms_collection, "user_id")
+    create_index(market_prices_collection, [("crop", 1), ("date", 1), ("modal_price", 1)])
     create_index(crop_listings, [("removed", 1), ("available", 1), ("created_at", -1), ("_id", -1)])
     create_index(crop_listings, [("farmer_id", 1), ("created_at", -1)])
     create_index(equipment_listings, [("farmer_id", 1), ("active", 1), ("created_at", -1)])
@@ -91,19 +97,23 @@ def connect():
     create_index(buyer_orders, [("buyer_id", 1), ("created_at", -1)])
     create_index(buyer_orders, [("farmer_id", 1), ("created_at", -1)])
     create_index(order_notifications, [("recipient_id", 1), ("created_at", -1)])
+    create_index(order_notifications, [("recipient_id", 1), ("read", 1)])
     create_index(
         conversations, "direct_key", name="direct_conversation_key", unique=True,
         partialFilterExpression={"kind": "direct", "direct_key": {"$type": "string"}},
     )
     create_index(conversations, [("member_ids", 1), ("last_message_at", -1)])
     create_index(chat_messages, [("conversation_id", 1), ("created_at", 1)])
-    create_index(chat_messages, [("unread_by", 1), ("created_at", -1)])
+    create_index(chat_messages, [("unread_by", 1), ("conversation_id", 1)])
     create_index(chat_messages, [("conversation_id", 1), ("created_at", -1), ("_id", -1)])
     create_index(
         chat_messages, [("conversation_id", 1), ("sender_id", 1), ("client_id", 1)],
         unique=True, partialFilterExpression={"client_id": {"$exists": True}},
     )
     create_index(equipment_listings, [("status", 1), ("end_at", 1)])
+    create_index(equipment_listings, "requested_by")
+    create_index(equipment_listings, "lent_to")
+    create_index(farmer_connections, "members")
     # The old TTL index can delete live rate-limit history if applied to the
     # challenge expiry. Move new challenges to a separate expiry field.
     create_index(otp_collection, "purge_at", expireAfterSeconds=0)

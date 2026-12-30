@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from PIL import Image, ImageOps, UnidentifiedImageError
-from pymongo import ReturnDocument
+from pymongo import ReturnDocument, UpdateMany
 from pymongo.errors import DuplicateKeyError, OperationFailure
 from pymongo.write_concern import WriteConcern
 import requests
@@ -26,6 +26,7 @@ from .supply_chain_schemas import (
     QUANTITY_SCALE,
     ListingCreate,
     ListingEdit,
+    EquipmentChange,
     EquipmentCreate,
     OrderCreate,
     OrderUpdate,
@@ -140,7 +141,7 @@ def mandi_records(commodity: str, state: str, district: str | None = None) -> li
     }
     request_url = f"{MANDI_API_URL}?{urlencode(request_params)}"
     try:
-        response = requests.get(request_url, timeout=30)
+        response = requests.get(request_url, timeout=10)
         response.raise_for_status()
         payload = response.json()
     except (ValueError, requests.RequestException) as error:
@@ -180,7 +181,10 @@ def suggested_price(data: PriceSuggestionRequest, farmer: CurrentUser) -> float:
         records = mandi_records(data.crop_name, state, location_district)
         average_per_quintal = average_modal_price(records)
         if average_per_quintal is not None:
-            return round(average_per_quintal * unit_kg / 100, 2)
+            price = round(average_per_quintal * unit_kg / 100, 2)
+            if price <= 0:
+                raise HTTPException(status_code=422, detail="The mandi price for this unit is below one paisa. Choose a larger unit.")
+            return price
     raise HTTPException(status_code=404, detail="No current mandi price is available for this crop in the selected farm's district or state.")
 
 
@@ -226,14 +230,28 @@ def listing_response(document: dict):
     }
 
 
-def equipment_party(user_id):
-    if not user_id:
-        return None
-    account = db.users_collection.find_one({"_id": object_id(user_id)}, {"name": 1})
-    return {"id": user_id, "name": (account or {}).get("name", "Farmer")}
+def farmer_listing_response(document: dict):
+    return {**listing_response(document), "reserved": document.get("reserved", 0) / QUANTITY_SCALE}
 
 
-def equipment_response(document: dict):
+def equipment_names(documents):
+    ids = {
+        ObjectId(value) for document in documents
+        for value in (document["farmer_id"], document.get("requested_by"), document.get("lent_to"))
+        if value and ObjectId.is_valid(value)
+    }
+    if not ids:
+        return {}
+    accounts = db.users_collection.find({"_id": {"$in": list(ids)}}, {"name": 1})
+    return {str(account["_id"]): account.get("name", "Farmer") for account in accounts}
+
+
+def equipment_party(user_id, names):
+    return {"id": user_id, "name": names.get(user_id, "Farmer")} if user_id else None
+
+
+def equipment_response(document: dict, names=None):
+    names = equipment_names([document]) if names is None else names
     status = document.get("status", "available" if document.get("active") else "revoked")
     end_at = document.get("end_at")
     return {
@@ -247,8 +265,8 @@ def equipment_response(document: dict):
         "active": status == "available",
         "status": status,
         "overdue": status == "lent" and end_at is not None and end_at <= datetime.now(timezone.utc),
-        "requested_by": equipment_party(document.get("requested_by")) if status == "requested" else None,
-        "lent_to": equipment_party(document.get("lent_to")) if status == "lent" else None,
+        "requested_by": equipment_party(document.get("requested_by"), names) if status == "requested" else None,
+        "lent_to": equipment_party(document.get("lent_to"), names) if status == "lent" else None,
         "created_at": document["created_at"],
         "updated_at": document["updated_at"],
         "images": [media_url("equipment", document["_id"], index) for index in range(document["image_count"])],
@@ -257,21 +275,23 @@ def equipment_response(document: dict):
 
 def expire_equipment():
     now = datetime.now(timezone.utc)
-    db.equipment_listings.update_many(
-        {"status": "expired", "lent_to": {"$type": "string", "$ne": ""}},
-        {"$set": {"status": "lent", "active": False, "updated_at": now}, "$unset": {"requested_by": ""}},
-    )
-    db.equipment_listings.update_many(
-        {
-            "end_at": {"$lte": now},
-            "$or": [
-                {"status": {"$in": ["available", "requested"]}},
-                {"status": {"$exists": False}, "active": True},
-            ],
-        },
-        {"$set": {"active": False, "status": "expired", "updated_at": now},
-         "$unset": {"requested_by": "", "lent_to": ""}},
-    )
+    db.equipment_listings.bulk_write([
+        UpdateMany(
+            {"status": "expired", "lent_to": {"$type": "string", "$ne": ""}},
+            {"$set": {"status": "lent", "active": False, "updated_at": now}, "$unset": {"requested_by": ""}},
+        ),
+        UpdateMany(
+            {
+                "end_at": {"$lte": now},
+                "$or": [
+                    {"status": {"$in": ["available", "requested"]}},
+                    {"status": {"$exists": False}, "active": True},
+                ],
+            },
+            {"$set": {"active": False, "status": "expired", "updated_at": now},
+             "$unset": {"requested_by": "", "lent_to": ""}},
+        ),
+    ])
 
 
 @router.post("/price-suggestion")
@@ -304,14 +324,16 @@ def create_equipment_listing(data: EquipmentCreate, farmer: Farmer):
     return equipment_response({**equipment, "image_count": len(equipment["images"])})
 
 
-def equipment_with_owner(item):
-    owner = equipment_party(item["farmer_id"])
-    return {**equipment_response(item), "farmer_name": owner["name"]}
+def equipment_with_owner(item, names=None):
+    names = equipment_names([item]) if names is None else names
+    return {**equipment_response(item, names), "farmer_name": equipment_party(item["farmer_id"], names)["name"]}
 
 
 def equipment_page(query, page, serialize, *, sort_by="created_at"):
     cursor = db.equipment_listings.find(query, EQUIPMENT_PROJECTION).sort([(sort_by, -1), ("_id", -1)])
-    return page_results(cursor, page, serialize, size=EQUIPMENT_PAGE_SIZE)
+    result = page_results(cursor, page, dict, size=EQUIPMENT_PAGE_SIZE)
+    names = equipment_names(result["items"])
+    return {**result, "items": [serialize(item, names) for item in result["items"]]}
 
 
 @router.get("/equipment")
@@ -373,7 +395,7 @@ EQUIPMENT_TRANSITIONS = {
 }
 
 
-def change_equipment(equipment_id: str, farmer: CurrentUser, action: str):
+def change_equipment(equipment_id: str, farmer: CurrentUser, action: str, borrower_id: str | None = None):
     identifier = object_id(equipment_id)
     expire_equipment()
     current, target = EQUIPMENT_TRANSITIONS[action]
@@ -392,6 +414,8 @@ def change_equipment(equipment_id: str, farmer: CurrentUser, action: str):
         query["requested_by"] = owner
     else:
         query["farmer_id"] = owner
+        if borrower_id is not None:
+            query["lent_to" if action == "return" else "requested_by"] = borrower_id
 
     update = {
         "status": target, "active": target == "available", "updated_at": now,
@@ -427,18 +451,18 @@ def request_equipment(equipment_id: str, farmer: Farmer):
 
 
 @router.patch("/equipment/{equipment_id}/approve")
-def approve_equipment(equipment_id: str, farmer: Farmer):
-    return change_equipment(equipment_id, farmer, "approve")
+def approve_equipment(equipment_id: str, farmer: Farmer, data: EquipmentChange | None = None):
+    return change_equipment(equipment_id, farmer, "approve", data and data.borrower_id)
 
 
 @router.patch("/equipment/{equipment_id}/decline")
-def decline_equipment(equipment_id: str, farmer: Farmer):
-    return change_equipment(equipment_id, farmer, "decline")
+def decline_equipment(equipment_id: str, farmer: Farmer, data: EquipmentChange | None = None):
+    return change_equipment(equipment_id, farmer, "decline", data and data.borrower_id)
 
 
 @router.patch("/equipment/{equipment_id}/return")
-def return_equipment(equipment_id: str, farmer: Farmer):
-    return change_equipment(equipment_id, farmer, "return")
+def return_equipment(equipment_id: str, farmer: Farmer, data: EquipmentChange | None = None):
+    return change_equipment(equipment_id, farmer, "return", data and data.borrower_id)
 
 
 @router.patch("/equipment/{equipment_id}/cancel")
@@ -513,7 +537,7 @@ def create_listing(data: ListingCreate, farmer: Farmer):
         "created_at": fields["updated_at"],
     }
     db.crop_listings.insert_one(listing)
-    return listing_response(listing)
+    return farmer_listing_response(listing)
 
 
 @router.get("/listings")
@@ -521,7 +545,7 @@ def farmer_listings(farmer: Farmer, page: Page = 1):
     cursor = db.crop_listings.find(
         {"farmer_id": farmer.user_id, "removed": False}, {"image": 0}
     ).sort([("created_at", -1), ("_id", -1)])
-    return page_results(cursor, page, listing_response)
+    return page_results(cursor, page, farmer_listing_response)
 
 
 @router.put("/listings/{listing_id}")
@@ -533,8 +557,11 @@ def edit_listing(listing_id: str, data: ListingEdit, farmer: Farmer):
     if listing["version"] != data.version:
         raise HTTPException(status_code=409, detail="Listing changed. Reload it before editing.")
     fields = listing_fields(data)
-    if listing["reserved"] and data.unit != listing["unit"]:
-        raise HTTPException(status_code=409, detail="Finish open orders before changing the unit.")
+    # Cancelled orders return their stock to this listing, so it must still be the same product.
+    if listing["reserved"] and any(
+        fields[name] != listing[name] for name in ("crop_name", "variety", "quality", "unit")
+    ):
+        raise HTTPException(status_code=409, detail="Finish open orders before changing the crop, variety, quality or unit.")
     if fields["stock"] + listing["reserved"] > MAX_QUANTITY * QUANTITY_SCALE:
         raise HTTPException(status_code=422, detail="Available and reserved stock together exceed the stock limit.")
 
@@ -544,7 +571,7 @@ def edit_listing(listing_id: str, data: ListingEdit, farmer: Farmer):
     )
     if not updated:
         raise HTTPException(status_code=409, detail="Listing changed. Reload it before editing.")
-    return listing_response(updated)
+    return farmer_listing_response(updated)
 
 
 @router.delete("/listings/{listing_id}", status_code=204)
@@ -619,8 +646,12 @@ def list_orders(account: Account, page: Page = 1, history: bool = False):
 
 @router.get("/notifications")
 def list_order_notifications(account: Account, page: Page = 1):
-    cursor = db.order_notifications.find({"recipient_id": str(account["_id"])}).sort([("created_at", -1), ("_id", -1)])
-    return page_results(cursor, page, order_notification_response)
+    mine = {"recipient_id": str(account["_id"])}
+    cursor = db.order_notifications.find(mine).sort([("created_at", -1), ("_id", -1)])
+    return {
+        **page_results(cursor, page, order_notification_response),
+        "unread_count": db.order_notifications.count_documents({**mine, "read": False}),
+    }
 
 
 @router.patch("/notifications/read")
@@ -643,6 +674,10 @@ def place_order(data: OrderCreate, buyer: Buyer):
     listing_id = object_id(data.listing_id)
     units = int(data.quantity * QUANTITY_SCALE)
     expected_price = int(data.expected_price * PRICE_SCALE)
+    expected_product = {
+        name: value for name in ("crop_name", "variety", "quality")
+        if (value := getattr(data, f"expected_{name}")) is not None
+    }
     request = {"buyer_id": str(buyer["_id"]), "request_id": data.request_id}
 
     def verify_replay(order):
@@ -659,12 +694,12 @@ def place_order(data: OrderCreate, buyer: Buyer):
         now = datetime.now(timezone.utc)
         listing = db.crop_listings.find_one_and_update(
             {"_id": listing_id, **VISIBLE, "stock": {"$gte": units},
-             "price_minor": expected_price, "unit": data.expected_unit},
+             "price_minor": expected_price, "unit": data.expected_unit, **expected_product},
             {"$inc": {"stock": -units, "reserved": units, "version": 1}, "$set": {"updated_at": now}},
             projection={"image": 0}, session=session,
         )
         if not listing:
-            raise HTTPException(status_code=409, detail="Availability, stock, or pricing changed. Refresh the listing.")
+            raise HTTPException(status_code=409, detail="The product, stock, or price changed. Refresh the listing.")
         farmer = db.users_collection.find_one({"_id": object_id(listing["farmer_id"])}, session=session)
         if not farmer or account_role(farmer) != "farmer":
             raise HTTPException(status_code=409, detail="Seller account is unavailable.")

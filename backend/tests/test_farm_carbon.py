@@ -82,3 +82,14 @@ def test_farm_limits_and_idempotency_key_validation(api, account, monkeypatch):
         assert api.post("/farm", headers=farmer, json={**FARM, **case}).status_code == 422
     for key in ("", "a" * 15, "a" * 81, "valid-length-but!"):
         assert api.post("/farm", headers={**farmer, "Idempotency-Key": key}, json=FARM).status_code == 422
+
+
+def test_old_area_units_are_returned_in_the_form_the_app_knows(api, account):
+    identifier, headers = account("Farmer")
+    connection.farms_collection.insert_many([
+        {"user_id": identifier, "farm_name": name, "area": area} for name, area in (
+            ("a", {"value": 2, "unit": "Acres"}), ("b", {"value": 1, "unit": "hectare"}), ("c", {"value": 1}),
+        )
+    ])
+    units = {farm["farm_name"]: farm["area"].get("unit") for farm in api.get("/farms", headers=headers).json()["farms"]}
+    assert units == {"a": "acre", "b": "hectare", "c": None}

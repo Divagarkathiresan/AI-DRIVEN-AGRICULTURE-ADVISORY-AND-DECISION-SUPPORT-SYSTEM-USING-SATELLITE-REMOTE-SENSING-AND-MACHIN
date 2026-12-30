@@ -65,3 +65,17 @@ def account(api):
         return str(identifier), {"Authorization": f"Bearer {create_access_token(str(identifier))}"}
 
     return create
+
+
+@pytest.fixture
+def user_lookups(api, monkeypatch):
+    """Record account queries (find_one uses find too), to catch one query per row."""
+    calls = []
+    find = connection.users_collection.find
+
+    def counted(*args, **kwargs):
+        calls.append(args)
+        return find(*args, **kwargs)
+
+    monkeypatch.setattr(connection.users_collection, "find", counted)
+    return calls

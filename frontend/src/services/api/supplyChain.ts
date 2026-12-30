@@ -1,4 +1,4 @@
-import { apiClient, UPLOAD_TIMEOUT_MS } from "./client";
+import { apiClient, bindRequestToSession, UPLOAD_TIMEOUT_MS } from "./client";
 
 export type ListingFields = {
   crop_name: string;
@@ -13,6 +13,7 @@ export type ListingFields = {
 };
 
 export type Listing = ListingFields & { id: string; version: number };
+export type FarmerListing = Listing & { reserved?: number };
 export type ListingDetail = Listing & { image: string; farmer: { name: string; location: string } };
 export type PriceSuggestionRequest = Pick<ListingFields, "crop_name" | "variety" | "quality" | "quantity" | "unit" | "location"> & {
   farm_id: string;
@@ -85,24 +86,27 @@ export type OrderRequest = {
   quantity: number;
   expected_price: number;
   expected_unit: string;
+  expected_crop_name?: string;
+  expected_variety?: string;
+  expected_quality?: string;
   delivery_address: string;
   request_id: string;
 };
 const base = "/supply-chain";
 
 export const getListings = async (page: number) =>
-  (await apiClient.get<Page<Listing>>(`${base}/listings`, { params: { page } })).data;
+  (await apiClient.get<Page<FarmerListing>>(`${base}/listings`, { params: { page } })).data;
 
 export const createListing = async (fields: ListingFields & { image: string }) =>
-  (await apiClient.post<Listing>(`${base}/listings`, fields, { timeout: UPLOAD_TIMEOUT_MS })).data;
+  (await apiClient.post<FarmerListing>(`${base}/listings`, fields, { timeout: UPLOAD_TIMEOUT_MS })).data;
 
 export const updateListing = async (id: string, fields: ListingFields & { version: number; image?: string }) =>
-  (await apiClient.put<Listing>(`${base}/listings/${id}`, fields, { timeout: UPLOAD_TIMEOUT_MS })).data;
+  (await apiClient.put<FarmerListing>(`${base}/listings/${id}`, fields, { timeout: UPLOAD_TIMEOUT_MS })).data;
 
 export const removeListing = async (id: string) => apiClient.delete(`${base}/listings/${id}`);
 
 export const suggestListingPrice = async (payload: PriceSuggestionRequest) =>
-  (await apiClient.post<PriceSuggestion>(`${base}/price-suggestion`, payload)).data;
+  (await apiClient.post<PriceSuggestion>(`${base}/price-suggestion`, payload, { timeout: 40_000 })).data;
 
 export const getEquipmentListings = async (page: number) =>
   (await apiClient.get<Page<EquipmentListing>>(`${base}/equipment`, { params: { page } })).data;
@@ -113,8 +117,8 @@ export const getEquipmentLentToMe = async (page: number) =>
 export const createEquipmentListing = async (payload: EquipmentFields & { images: string[] }) =>
   (await apiClient.post<EquipmentListing>(`${base}/equipment`, payload, { timeout: UPLOAD_TIMEOUT_MS })).data;
 
-export const changeEquipmentStatus = async (id: string, action: EquipmentAction) =>
-  (await apiClient.patch<EquipmentListing>(`${base}/equipment/${id}/${action}`)).data;
+export const changeEquipmentStatus = async (id: string, action: EquipmentAction, borrowerId?: string) =>
+  (await apiClient.patch<EquipmentListing>(`${base}/equipment/${id}/${action}`, borrowerId ? { borrower_id: borrowerId } : undefined)).data;
 
 export const removeAllEquipmentListings = async () =>
   (await apiClient.delete<{ deleted: number; skipped: number }>(`${base}/equipment`)).data;
@@ -134,7 +138,7 @@ export const getOrders = async (history: boolean, page: number) =>
   (await apiClient.get<Page<Order>>(`${base}/orders`, { params: { history, page } })).data;
 
 export const getOrderNotifications = async (page = 1) =>
-  (await apiClient.get<Page<OrderNotification>>(`${base}/notifications`, { params: { page } })).data;
+  (await apiClient.get<Page<OrderNotification> & { unread_count: number }>(`${base}/notifications`, { params: { page } })).data;
 
 export const markOrderNotificationsRead = async (ids: string[]) =>
   apiClient.patch(`${base}/notifications/read`, { ids });
@@ -142,8 +146,8 @@ export const markOrderNotificationsRead = async (ids: string[]) =>
 export const clearOrderNotifications = async () =>
   apiClient.delete(`${base}/notifications`);
 
-export const placeOrder = async (order: OrderRequest) =>
-  (await apiClient.post<Order>(`${base}/orders`, order)).data;
+export const placeOrder = async (order: OrderRequest, accessToken: string) =>
+  (await apiClient.post<Order>(`${base}/orders`, order, bindRequestToSession(accessToken))).data;
 
 export const changeOrderStatus = async (id: string, status: OrderStatus) =>
   (await apiClient.patch<Order>(`${base}/orders/${id}/status`, { status })).data;

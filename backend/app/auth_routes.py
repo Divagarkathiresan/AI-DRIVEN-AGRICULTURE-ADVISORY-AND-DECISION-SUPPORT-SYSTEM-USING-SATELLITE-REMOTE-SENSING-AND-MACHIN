@@ -1,9 +1,9 @@
 """Phone verification, registration, and buyer profile endpoints."""
 
+import hmac
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 from ipaddress import IPv6Address, ip_address, ip_network
 from math import ceil
 from typing import Annotated, Literal
@@ -14,7 +14,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from pymongo.errors import DuplicateKeyError
 
-from .auth import account_role, create_access_token, get_account, local_test_login_enabled, require_buyer
+from .auth import (
+    CurrentUser, _jwt_secret, account_role, create_access_token, get_account, get_current_user,
+    local_test_login_enabled, require_buyer, require_farmer,
+)
 from .database import connection
 from .india_date import INDIA
 
@@ -59,6 +62,12 @@ class LegacyRegistration(BaseModel):
     role: Role | None = None
 
 
+class DiscoveryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
 class ProfileUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -71,10 +80,15 @@ def find_by_phone(phone: str, *, session=None):
     return connection.users_collection.find_one({"phone": phone}, sort=[("_id", 1)], session=session)
 
 
+def account_id(phone: str) -> ObjectId:
+    # A stable ID serializes simultaneous registrations for the same phone. Other
+    # users see IDs, so it is keyed: a plain hash can be reversed by trying every number.
+    return ObjectId(hmac.digest(_jwt_secret().encode(), f"account:{phone}".encode(), "sha256")[:12])
+
+
 def account_document(phone: str, name: str, role: Role, now: datetime):
-    # A stable ID serializes simultaneous registrations for the same phone.
     return {
-        "_id": ObjectId(sha256(phone.encode()).digest()[:12]),
+        "_id": account_id(phone),
         "uid": phone,
         "phone": phone,
         "name": name,
@@ -367,7 +381,29 @@ def account_identity(account: dict):
 
 @router.get("/auth/me")
 def current_account(account: dict = Depends(get_account)):
-    return account_identity(account)
+    return {**account_identity(account), "discovery_enabled": account.get("discovery_enabled") is not False}
+
+
+@router.patch("/auth/discovery")
+def update_discovery(data: DiscoveryUpdate, farmer: CurrentUser = Depends(require_farmer)):
+    """Let a farmer choose whether other farmers can find them."""
+    connection.users_collection.update_one(
+        {"_id": ObjectId(farmer.user_id)}, {"$set": {"discovery_enabled": data.enabled}},
+    )
+    return {"discovery_enabled": data.enabled}
+
+
+@router.post("/auth/logout", status_code=204)
+def logout(account: dict = Depends(get_account), session: CurrentUser = Depends(get_current_user)):
+    """End this session on the server, so a copied token stops working."""
+    now = int(datetime.now(timezone.utc).timestamp())
+    active = {"$filter": {
+        "input": {"$ifNull": ["$revoked_sessions", []]}, "cond": {"$gt": ["$$this.expires_at", now]},
+    }}
+    ended = {"id": session.session_id, "expires_at": session.expires_at}
+    connection.users_collection.update_one(
+        {"_id": account["_id"]}, [{"$set": {"revoked_sessions": {"$concatArrays": [active, [ended]]}}}],
+    )
 
 
 @router.post("/register")

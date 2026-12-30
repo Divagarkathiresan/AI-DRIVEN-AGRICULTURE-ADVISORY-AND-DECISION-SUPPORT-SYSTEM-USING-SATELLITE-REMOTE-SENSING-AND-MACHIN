@@ -6,6 +6,7 @@ from io import BytesIO
 from bson import ObjectId
 from PIL import Image
 
+from app import conversations
 from app.database import connection
 
 
@@ -152,3 +153,49 @@ def test_blocks_prevent_chat_creation_and_direct_sends_in_both_directions(api, a
     for headers in (first, second):
         assert api.post(f"/conversations/{cid}/messages", headers=headers, json={"text": "blocked"}).status_code == 403
     assert connection.chat_messages.count_documents({}) == 0
+
+
+def test_chat_list_looks_up_members_once_and_rereading_does_not_write(api, account, monkeypatch, user_lookups):
+    mine, me = account("Me")
+    others = [account(f"Farmer {number}") for number in range(4)]
+    chats = [direct(api, me, identifier).json()["id"] for identifier, _ in others]
+    assert api.post(f"/conversations/{chats[0]}/messages", headers=others[0][1], json={"text": "Hello"}).status_code == 200
+    user_lookups.clear()
+    listed = api.get("/conversations", headers=me).json()["conversations"]
+    assert len(user_lookups) == 2  # the login check and one lookup for the whole page
+    assert {item["name"] for item in listed} == {f"Farmer {number}" for number in range(4)}
+    assert {item["id"]: item["unread_count"] for item in listed} == {chat: int(chat == chats[0]) for chat in chats}
+
+    messages = f"/conversations/{chats[0]}/messages"
+    assert api.get(messages, headers=me).status_code == 200
+    assert api.get("/conversations/unread-count", headers=me).json() == {"count": 0}
+
+    def no_write(*args, **kwargs):
+        raise AssertionError("Reading messages again must not write")
+
+    monkeypatch.setattr(connection.chat_messages, "update_many", no_write)
+    assert len(api.get(messages, headers=me).json()["messages"]) == 1
+
+
+def test_messages_can_be_fetched_without_marking_them_read(api, account):
+    _, me = account("Me")
+    other_id, other = account("Other")
+    cid = direct(api, me, other_id).json()["id"]
+    messages = f"/conversations/{cid}/messages"
+    assert api.post(messages, headers=other, json={"text": "Rain tomorrow"}).status_code == 200
+    seen = api.get(messages, headers=me, params={"mark_read": False}).json()
+    assert len(seen["messages"]) == 1 and seen["unread_count"] == 1 and seen["member_count"] == 2
+    assert api.get("/conversations/unread-count", headers=me).json() == {"count": 1}
+    assert api.get(messages, headers=me).json()["unread_count"] == 0
+    assert api.get("/conversations/unread-count", headers=me).json() == {"count": 0}
+
+
+def test_unread_count_includes_messages_beyond_the_page(api, account, monkeypatch):
+    monkeypatch.setattr(conversations, "PAGE_SIZE", 2)
+    _, me = account("Me")
+    other_id, other = account("Other")
+    messages = f"/conversations/{direct(api, me, other_id).json()['id']}/messages"
+    for number in range(3):
+        assert api.post(messages, headers=other, json={"text": f"Message {number}"}).status_code == 200
+    assert api.get(messages, headers=me, params={"mark_read": False}).json()["unread_count"] == 3
+    assert api.get(messages, headers=me).json()["unread_count"] == 1

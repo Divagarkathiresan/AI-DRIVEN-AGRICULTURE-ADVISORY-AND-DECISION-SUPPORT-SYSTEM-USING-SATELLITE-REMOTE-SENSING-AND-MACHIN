@@ -1,6 +1,6 @@
 import Constants from "expo-constants";
 import { Platform } from "react-native";
-import { create, isAxiosError, type AxiosResponse } from "axios";
+import axios, { create, isAxiosError, type AxiosRequestConfig, type AxiosResponse } from "axios";
 
 import { useAppStore } from "@/store/appStore";
 import { canRetryRequest, resolveImageUrl, retryAfterSeconds } from "@/utils/apiRules";
@@ -52,8 +52,19 @@ export const UPLOAD_TIMEOUT_MS = 90_000;
 
 export const apiClient = create({ baseURL: API_BASE_URL, timeout: 12000 });
 
+export async function revokeAuthSession(accessToken: string) {
+  if (!API_BASE_URL) return;
+  await axios.post(`${API_BASE_URL}/auth/logout`, undefined, {
+    headers: { Authorization: `Bearer ${accessToken}` }, timeout: 5000,
+  });
+}
+
 type RequestMetadata = { retryCount?: number; sessionToken?: string };
 type RequestError = { response?: AxiosResponse; code?: string };
+
+export function bindRequestToSession(accessToken: string): AxiosRequestConfig & RequestMetadata {
+  return { sessionToken: accessToken };
+}
 
 function waitMessage(retryAfter?: number) {
   if (!retryAfter) return "Please try again shortly.";

@@ -2,7 +2,7 @@ import React from "react";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleProp, StyleSheet, useWindowDimensions, View, ViewStyle } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, usePathname } from "expo-router";
-import { ArrowLeft } from "lucide-react-native";
+import { ArrowLeft } from "@/components/icons";
 
 import { BottomNav } from "@/components/bottom-nav";
 import { BuyerBottomNav } from "@/components/buyer-bottom-nav";

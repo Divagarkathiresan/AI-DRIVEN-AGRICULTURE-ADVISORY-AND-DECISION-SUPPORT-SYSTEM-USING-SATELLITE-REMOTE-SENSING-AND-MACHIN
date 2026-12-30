@@ -78,8 +78,19 @@ class OrderCreate(BaseModel):
     quantity: PurchaseQuantity
     expected_price: Price
     expected_unit: ShortText
+    # What the buyer saw. Optional so an order saved by an older app can still be retried.
+    expected_crop_name: ShortText | None = None
+    expected_variety: ShortText | None = None
+    expected_quality: ShortText | None = None
     delivery_address: DeliveryAddress
     request_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{16,80}$")]
+
+
+class EquipmentChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # The borrower shown to the owner when they approved, declined or marked a return.
+    borrower_id: Annotated[str, Field(max_length=80)] | None = None
 
 
 class OrderUpdate(BaseModel):

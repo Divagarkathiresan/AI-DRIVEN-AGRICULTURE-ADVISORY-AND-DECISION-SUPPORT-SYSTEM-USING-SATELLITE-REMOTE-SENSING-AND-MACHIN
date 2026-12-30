@@ -171,3 +171,35 @@ def test_equipment_paging_signed_legacy_photos_and_projections(api, account, mon
     assert api.get(f"/media/{expired}").status_code == 404
     assert api.delete(BASE, headers=owner).json() == {"deleted": 51, "skipped": 0}
     assert api.get(detail["images"][0]).status_code == 404
+
+
+def test_equipment_lists_look_up_names_once_per_page(api, account, user_lookups):
+    owner_id, owner = account("Owner")
+    borrower_id, borrower = account("Borrower")
+    items = [create(api, owner) for _ in range(4)]
+    for item in items[:3]:
+        assert api.patch(f"{BASE}/{item}/request", headers=borrower).status_code == 200
+    connection.users_collection.delete_one({"_id": ObjectId(owner_id)})
+    user_lookups.clear()
+    listed = api.get(f"{BASE}/lent-to-me", headers=borrower).json()["items"]
+    assert len(user_lookups) == 2  # the login check and one lookup for the whole page
+    assert len(listed) == 3
+    assert all(item["requested_by"] == {"id": borrower_id, "name": "Borrower"} for item in listed)
+    # A removed account keeps its listings readable.
+    assert {item["farmer_name"] for item in listed} == {"Farmer"}
+
+
+def test_owner_acts_only_on_the_borrower_they_saw(api, account):
+    _, owner = account("Owner")
+    first_id, first = account("First")
+    second_id, second = account("Second")
+    base = f"{BASE}/{create(api, owner)}"
+    assert api.patch(f"{base}/request", headers=first).status_code == 200
+    assert api.patch(f"{base}/cancel", headers=first).status_code == 200
+    assert api.patch(f"{base}/request", headers=second).status_code == 200
+    for action in ("approve", "decline"):
+        assert api.patch(f"{base}/{action}", headers=owner, json={"borrower_id": first_id}).status_code == 409
+    approved = api.patch(f"{base}/approve", headers=owner, json={"borrower_id": second_id})
+    assert approved.status_code == 200 and approved.json()["lent_to"]["id"] == second_id
+    assert api.patch(f"{base}/return", headers=owner, json={"borrower_id": first_id}).status_code == 409
+    assert api.patch(f"{base}/return", headers=owner, json={"borrower_id": second_id}).status_code == 200

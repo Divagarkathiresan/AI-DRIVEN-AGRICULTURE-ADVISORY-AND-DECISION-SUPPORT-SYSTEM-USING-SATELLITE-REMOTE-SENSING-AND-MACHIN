@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
-import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Image } from "expo-image";
+import { router, useIsFocused, useLocalSearchParams } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Bell, CircleUserRound, ClipboardList, MapPin, Phone, Search, ShieldCheck, ShoppingBasket, SlidersHorizontal, Sparkles, Store, Tag, X } from "lucide-react-native";
+import { ArrowUpRight, Bell, CircleUserRound, ClipboardList, MapPin, Phone, Search, ShieldCheck, ShoppingBasket, SlidersHorizontal, Sparkles, Store, Tag, X } from "@/components/icons";
 
 import { AppScreen } from "@/components/screen";
 import { useToast } from "@/components/toast";
@@ -11,14 +12,16 @@ import {
   ChoiceRow, LoadState, OrderList, PageControls, notificationsKey, supplyQuery, supplyStyles,
 } from "@/components/supply-chain/shared";
 import {
-  browseListings, getBuyerProfile, getListingDetail, getOrderNotifications, placeOrder, updateBuyerProfile, type Filters, type Profile,
+  browseListings, getBuyerProfile, getListingDetail, getOrderNotifications, placeOrder, updateBuyerProfile,
+  type Filters, type Listing, type OrderRequest, type Profile,
 } from "@/services/api/supplyChain";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
-import { findOrderReplay, formatPrice, formatQuantity, orderTotalMinor, parseAmount } from "@/components/supply-chain/logic";
+import { formatPrice, formatQuantity, orderTotalMinor, parseAmount } from "@/components/supply-chain/logic";
 import { ApiError } from "@/services/api/client";
 import { confirmAction } from "@/utils/confirm";
 import { newSubmissionId } from "@/utils/submissionId";
+import { findOrderReplay, isDefiniteOrderRefusal } from "@/utils/orderAttempts";
 
 type BuyerTab = "home" | "market" | "orders" | "history" | "profile";
 const initialFilters: Filters = { crop: "", quality: "", location: "", min_price: "", max_price: "", sort: "newest", direction: "desc" };
@@ -78,10 +81,11 @@ function BuyerOrders() {
 
 function BuyerHome({ onExplore, onOrders }: { onExplore: () => void; onOrders: () => void }) {
   const userId = useAppStore((state) => state.auth.userId);
+  const focused = useIsFocused();
   const notifications = useQuery({
-    queryKey: notificationsKey(userId), queryFn: () => getOrderNotifications(), refetchInterval: 20_000,
+    queryKey: notificationsKey(userId), queryFn: () => getOrderNotifications(), refetchInterval: focused ? 20_000 : false,
   });
-  const unread = notifications.data?.items.filter((notification) => !notification.read).length ?? 0;
+  const unread = notifications.data?.unread_count ?? 0;
   return (
     <>
       <View style={styles.homeHeader}>
@@ -143,6 +147,7 @@ function Marketplace({ onOrder }: { onOrder: () => void }) {
   const market = useQuery({
     queryKey: [...supplyQuery(userId), "market", filters, page],
     queryFn: () => browseListings(filters, page),
+    enabled: !selectedId,
   });
 
   const apply = () => {
@@ -219,6 +224,13 @@ function Marketplace({ onOrder }: { onOrder: () => void }) {
   );
 }
 
+function orderTerms(listing: Listing) {
+  return {
+    expected_crop_name: listing.crop_name, expected_variety: listing.variety, expected_quality: listing.quality,
+    expected_price: listing.price, expected_unit: listing.unit,
+  };
+}
+
 function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => void; onOrder: () => void }) {
   const { userId, accessToken } = useAppStore((state) => state.auth);
   const orderAttempts = useAppStore((state) => state.orderAttempts);
@@ -229,17 +241,26 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
   const [deliveryAddress, setDeliveryAddress] = useState(() => pendingAttempt?.delivery_address ?? "");
   const [orderDialogVisible, setOrderDialogVisible] = useState(false);
   const [reviewedChange, setReviewedChange] = useState("");
+  const [reviewingChange, setReviewingChange] = useState(false);
+  const [reviewedTerms, setReviewedTerms] = useState<ReturnType<typeof orderTerms>>();
+  const [savingAttempt, setSavingAttempt] = useState(false);
   const [error, setError] = useState("");
   const submitting = useRef(false);
   const detail = useQuery({
     queryKey: [...supplyQuery(userId), "detail", id], queryFn: () => getListingDetail(id), refetchOnMount: "always",
   });
+  const clearAttempt = async (requestId: string) => {
+    try {
+      await useAppStore.getState().forgetOrderAttempt(requestId, userId);
+    } catch {
+      toast.show("Could not clear this saved order attempt.", "error");
+    }
+  };
   const purchase = useMutation({
-    mutationFn: placeOrder,
-    onSuccess: (order, attempt) => {
-      const state = useAppStore.getState();
-      state.forgetOrderAttempt(attempt.request_id);
-      if (state.auth.accessToken !== accessToken) return;
+    mutationFn: (attempt: OrderRequest) => placeOrder(attempt, accessToken),
+    onSuccess: async (order, attempt) => {
+      await clearAttempt(attempt.request_id);
+      if (useAppStore.getState().auth.accessToken !== accessToken) return;
       toast.show(`Order placed for ${formatPrice(order.total_price)}.`, "success");
       void queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
       setOrderDialogVisible(false);
@@ -247,14 +268,18 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
     },
     onError: async (failure, attempt) => {
       const status = failure instanceof ApiError ? failure.status : undefined;
-      if (status === undefined || status >= 500) {
+      if (!isDefiniteOrderRefusal(status)) {
         setError("We could not confirm your order. Check My Orders or retry with the same quantity and address.");
         void queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
         return;
       }
-      if (status !== 401) useAppStore.getState().forgetOrderAttempt(attempt.request_id);
-      setError(failure.message);
-      if (status === 409) await queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
+      await clearAttempt(attempt.request_id);
+      if (status === 409) {
+        setError("The order could not be placed. Review the refreshed listing before confirming again.");
+        await queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
+        const refreshed = queryClient.getQueryData<typeof detail.data>([...supplyQuery(userId), "detail", id]);
+        if (refreshed) setReviewedTerms(orderTerms(refreshed));
+      } else setError(failure.message);
     },
     onSettled: () => { submitting.current = false; },
   });
@@ -262,8 +287,10 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
   const amount = parseAmount(quantity, 3);
   const address = deliveryAddress.trim();
   const replay = findOrderReplay(orderAttempts, id, amount, address);
-  const unit = replay?.expected_unit ?? listing?.unit ?? pendingAttempt?.expected_unit;
-  const price = replay?.expected_price ?? listing?.price;
+  const terms = replay ?? reviewedTerms;
+  const unit = terms?.expected_unit ?? pendingAttempt?.expected_unit;
+  const price = terms?.expected_price;
+  const busy = purchase.isPending || savingAttempt;
   const totalMinor = price !== undefined && amount > 0 ? orderTotalMinor(amount, price) : null;
   const orderDetails = JSON.stringify([amount, address]);
   const changingOrder = !!pendingAttempt && !replay;
@@ -282,11 +309,13 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
     if (changingOrder && reviewedChange !== orderDetails) {
       setError("Check My Orders for your previous attempt before placing a separate order.");
       submitting.current = true;
+      setReviewingChange(true);
       try {
         await queryClient.invalidateQueries({ queryKey: supplyQuery(userId) });
         setReviewedChange(orderDetails);
       } finally {
         submitting.current = false;
+        setReviewingChange(false);
       }
       return;
     }
@@ -297,43 +326,63 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
         void detail.refetch();
         return;
       }
+      const latestTerms = orderTerms(listing);
+      if (JSON.stringify(latestTerms) !== JSON.stringify(reviewedTerms)) {
+        setReviewedTerms(latestTerms);
+        setError("The listing changed. Review the updated product and price, then confirm again.");
+        return;
+      }
       if (amount > listing.quantity) {
         setError(`Enter a quantity up to ${formatQuantity(listing.quantity)} ${listing.unit}.`);
         return;
       }
     }
-    const payload = replay ?? (listing && {
+    const payload = replay ?? (reviewedTerms && {
       listing_id: id,
       quantity: amount,
-      expected_price: listing.price,
-      expected_unit: listing.unit,
+      ...reviewedTerms,
       delivery_address: address,
       request_id: newSubmissionId("order"),
     });
     if (!payload) return;
     submitting.current = true;
-    useAppStore.getState().rememberOrderAttempt(payload);
+    setSavingAttempt(true);
     setError("");
-    purchase.mutate(payload);
+    try {
+      const attempt = await useAppStore.getState().rememberOrderAttempt(payload, accessToken);
+      if (attempt.request_id !== payload.request_id) {
+        setError("A previous order attempt was recovered. Review it before retrying.");
+        submitting.current = false;
+        return;
+      }
+      purchase.mutate(attempt);
+    } catch {
+      setError("Could not save this order attempt. Try again before placing the order.");
+      submitting.current = false;
+    } finally {
+      setSavingAttempt(false);
+    }
   };
 
   const openDialog = () => {
     setError("");
     setReviewedChange("");
+    setReviewedTerms(listing && orderTerms(listing));
     setOrderDialogVisible(true);
   };
 
   const closeDialog = () => {
-    if (!purchase.isPending) setOrderDialogVisible(false);
+    if (!busy && !reviewingChange) setOrderDialogVisible(false);
   };
 
   return (
     <>
-      <AppButton title="Back to marketplace" variant="ghost" onPress={onBack} loading={purchase.isPending} />
+      <AppButton title="Back to marketplace" variant="ghost" onPress={onBack} loading={busy} />
       <LoadState loading={detail.isPending} hasData={detail.data !== undefined} error={detail.error} retry={() => detail.refetch()}>
         {listing && (
           <Card style={supplyStyles.card}>
-            <Image source={{ uri: listing.image }} style={supplyStyles.image} accessibilityLabel={`${listing.crop_name} crop image`} />
+            <Image source={listing.image} style={supplyStyles.image} contentFit="cover" loading="lazy" cachePolicy="none"
+              accessible accessibilityLabel={`${listing.crop_name} crop image`} />
             <SectionHeader title={`${listing.crop_name} · ${listing.variety}`} caption={listing.quality} />
             <Text style={supplyStyles.info}>{listing.description}</Text>
             <Text style={supplyStyles.info}>Location · {listing.location}</Text>
@@ -345,33 +394,32 @@ function ListingDetails({ id, onBack, onOrder }: { id: string; onBack: () => voi
         )}
       </LoadState>
       {pendingAttempt && !listing && <AppButton title="Review order attempt" onPress={openDialog} />}
-      {(listing || pendingAttempt) && (
-        <Modal visible={orderDialogVisible} transparent animationType="fade" onRequestClose={closeDialog}>
-          <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.modalOverlay}>
-            <View style={styles.orderDialog}>
-              <Pressable style={styles.dialogCloseButton} onPress={closeDialog} aria-disabled={purchase.isPending}
-                disabled={purchase.isPending} accessibilityRole="button" accessibilityLabel="Close place order dialog">
-                <X size={20} color={palette.text} />
-              </Pressable>
-              <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.orderForm}>
-                <Text style={styles.orderDialogTitle}>Place order</Text>
-                <Text style={styles.orderDialogCaption}>{listing
-                  ? `Enter the quantity and address where the farmer should deliver your ${listing.crop_name}.`
-                  : "Review the quantity and address from your previous order attempt."}</Text>
-                <FieldInput label={`Quantity to buy (${unit})`} accessibilityLabel="Purchase quantity" value={quantity}
-                  onChangeText={(value) => { setQuantity(value); setError(""); }} editable={!purchase.isPending && !!listing} keyboardType="decimal-pad" />
-                <FieldInput label="Delivery address" accessibilityLabel="Delivery address" value={deliveryAddress}
-                  onChangeText={(value) => { setDeliveryAddress(value); setError(""); }} editable={!purchase.isPending && !!listing} maxLength={500} multiline numberOfLines={3} style={styles.addressInput} />
-                {totalMinor !== null && <Text style={supplyStyles.strong}>Total {formatPrice(totalMinor / 100)}</Text>}
-                {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
-                {pendingAttempt && <AppButton title="My Orders" variant="secondary" disabled={purchase.isPending} onPress={onOrder} />}
-                <AppButton title={replay ? "Retry order" : changingOrder && reviewedChange === orderDetails ? "Place a separate order" : "Place order"}
-                  loading={purchase.isPending || (!replay && detail.isFetching)} onPress={() => { void submit(); }} />
-              </ScrollView>
-            </View>
-          </KeyboardAvoidingView>
-        </Modal>
-      )}
+      <Modal visible={orderDialogVisible} transparent animationType="fade" onRequestClose={closeDialog}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.modalOverlay}>
+          <View style={styles.orderDialog}>
+            <Pressable style={styles.dialogCloseButton} onPress={closeDialog} aria-disabled={busy || reviewingChange}
+              disabled={busy || reviewingChange} accessibilityRole="button" accessibilityLabel="Close place order dialog">
+              <X size={20} color={palette.text} />
+            </Pressable>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.orderForm}>
+              <Text style={styles.orderDialogTitle}>Place order</Text>
+              <Text style={styles.orderDialogCaption}>{terms?.expected_crop_name
+                ? [terms.expected_crop_name, terms.expected_variety, terms.expected_quality].filter(Boolean).join(" · ")
+                : "Review the quantity and address from your previous order attempt."}</Text>
+              {price !== undefined && <Text style={supplyStyles.info}>{formatPrice(price)} per {unit}</Text>}
+              <FieldInput label={`Quantity to buy (${unit})`} accessibilityLabel="Purchase quantity" value={quantity}
+                onChangeText={(value) => { setQuantity(value); setError(""); }} editable={!busy && !!listing} keyboardType="decimal-pad" />
+              <FieldInput label="Delivery address" accessibilityLabel="Delivery address" value={deliveryAddress}
+                onChangeText={(value) => { setDeliveryAddress(value); setError(""); }} editable={!busy && !!listing} maxLength={500} multiline numberOfLines={3} style={styles.addressInput} />
+              {totalMinor !== null && <Text style={supplyStyles.strong}>Total {formatPrice(totalMinor / 100)}</Text>}
+              {!!error && <Text accessibilityRole="alert" style={supplyStyles.error}>{error}</Text>}
+              {pendingAttempt && <AppButton title="My Orders" variant="secondary" disabled={busy} onPress={onOrder} />}
+              <AppButton title={replay ? "Retry order" : changingOrder && reviewedChange === orderDetails ? "Place a separate order" : "Place order"}
+                loading={busy || reviewingChange || (!replay && detail.isFetching)} onPress={() => { void submit(); }} />
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </>
   );
 }

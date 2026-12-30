@@ -9,11 +9,16 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, Query, HTTPException
 from pymongo.errors import DuplicateKeyError
 
-from .auth import CurrentUser, require_farmer
+from .auth import CurrentUser, get_account, require_farmer
 from .database import connection as db
 
 router = APIRouter(prefix="/farmer-connect", tags=["farmer connect"])
 Farmer = Annotated[CurrentUser, Depends(require_farmer)]
+MAX_SUGGESTIONS = 100
+MATCH_FIELDS = dict.fromkeys((
+    "name", "phone", "uid", "location", "blocked_users", "previous_crops", "farming_method",
+    "farming_experience", "preferred_language", "communities",
+), 1)
 DEFAULT_WEIGHTS = {"location": 30, "current_crop": 30, "previous_crop": 15, "method": 10, "language": 10, "communities": 5}
 
 
@@ -79,15 +84,19 @@ def similarity(left, right, configured):
 
 
 @router.get("/recommendations")
-def recommendations(farmer: Farmer, q: str = Query(default="", max_length=100)):
-    me = db.users_collection.find_one({"_id": ObjectId(farmer.user_id)})
-    blocked = set(me.get("blocked_users", []))
+def recommendations(
+    farmer: Farmer, me: Annotated[dict, Depends(get_account)], q: str = Query(default="", max_length=100),
+):
+    blocked = set(map(str, me.get("blocked_users") or []))
+    connections = {item["_id"]: item for item in db.farmer_connections.find({"members": farmer.user_id})}
+    # Hiding from discovery must not hide someone who already sent or accepted a request.
+    linked = [ObjectId(member) for item in connections.values() for member in item["members"] if member != farmer.user_id]
     candidates = [
         account for account in db.users_collection.find({
             "_id": {"$ne": me["_id"]}, "role": {"$in": ["farmer", None]},
-            "discovery_enabled": {"$ne": False},
-        })
-        if str(account["_id"]) not in blocked and farmer.user_id not in account.get("blocked_users", [])
+            "$or": [{"discovery_enabled": {"$ne": False}}, {"_id": {"$in": linked}}],
+        }, MATCH_FIELDS, batch_size=1000)
+        if str(account["_id"]) not in blocked and farmer.user_id not in map(str, account.get("blocked_users") or [])
     ]
     accounts = [me, *candidates]
     phones = {
@@ -116,7 +125,7 @@ def recommendations(farmer: Farmer, q: str = Query(default="", max_length=100)):
 
     farms_by_owner = defaultdict(list)
     for farm in db.farms_collection.find(
-        {"user_id": {"$in": farm_owners}}, {"user_id": 1, "location": 1, "crop_name": 1},
+        {"user_id": {"$in": farm_owners}}, {"user_id": 1, "location": 1, "crop_name": 1}, batch_size=1000,
     ):
         farms_by_owner[str(farm["user_id"])].append(farm)
 
@@ -126,7 +135,6 @@ def recommendations(farmer: Farmer, q: str = Query(default="", max_length=100)):
     own_profile = match_profile(me, farms_for(me))
     configured = weights()
     search = q.strip().casefold()
-    connections = {item["_id"]: item for item in db.farmer_connections.find({"members": farmer.user_id})}
     result = []
     for account in candidates:
         user_id = str(account["_id"])
@@ -145,7 +153,10 @@ def recommendations(farmer: Farmer, q: str = Query(default="", max_length=100)):
         status = "connect" if not connection else "connected" if connection["status"] == "accepted" else "requested" if connection["sender_id"] == farmer.user_id else "accept"
         result.append({"id": user_id, "name": name, "location": location, "distance_band": distance_band(nearest), "crops": crops, "farming_method": account.get("farming_method"), "experience": account.get("farming_experience"), "score": score, "same_crop": factors.get("current_crop", 0) > 0, "connection_status": status, "reason": " and ".join(reasons) if reasons else "Suggested farmer"})
     result.sort(key=lambda item: (item["score"] is not None, item["score"] or 0), reverse=True)
-    return {"farmers": result}
+    # Existing connections and requests always stay in the list and do not use up suggestions.
+    suggestions = [item["id"] for item in result if item["connection_status"] == "connect"]
+    dropped = set(suggestions[MAX_SUGGESTIONS:])
+    return {"farmers": [item for item in result if item["id"] not in dropped]}
 
 
 @router.post("/requests/{target_id}")

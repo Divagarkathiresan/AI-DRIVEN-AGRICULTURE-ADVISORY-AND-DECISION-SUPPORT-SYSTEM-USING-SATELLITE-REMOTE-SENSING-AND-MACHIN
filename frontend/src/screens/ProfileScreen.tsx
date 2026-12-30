@@ -1,9 +1,9 @@
-import React from "react";
+import React, { useRef } from "react";
 import { router } from "expo-router";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
-import { BookOpen, ChevronRight, LogOut, MapPinned } from "lucide-react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { BookOpen, ChevronRight, LogOut, MapPinned } from "@/components/icons";
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { useToast } from "@/components/toast";
 import { confirmAction } from "@/utils/confirm";
@@ -11,6 +11,7 @@ import { Illustration } from "@/components/illustrations";
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, RefreshNote } from "@/components/ui";
 import { useFarmerAccount } from "@/hooks/use-farmer-data";
+import { updateFarmerDiscovery } from "@/services/api";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 
@@ -18,8 +19,19 @@ export function ProfileScreen() {
   const auth = useAppStore((state) => state.auth);
   const logout = useAppStore((state) => state.logout);
   const account = useFarmerAccount();
+  const queryClient = useQueryClient();
+  const changingDiscovery = useRef(false);
 
   const toast = useToast();
+  const discovery = useMutation({
+    mutationFn: updateFarmerDiscovery,
+    onSuccess: ({ discovery_enabled }) => {
+      if (useAppStore.getState().auth.accessToken !== auth.accessToken) return;
+      queryClient.setQueryData<typeof account.data>(["account", auth.userId], (previous) =>
+        previous && { ...previous, discovery_enabled });
+    },
+    onSettled: () => { changingDiscovery.current = false; },
+  });
   const handleLogout = useMutation({
     mutationFn: async () => {
       const confirmed = await confirmAction({ title: "Log out?", message: "You will need to sign in again to access your account.", confirmLabel: "Log out" });
@@ -46,6 +58,22 @@ export function ProfileScreen() {
         <Card>
           <Text accessibilityRole="alert">Unable to refresh your profile.</Text>
           <AppButton title="Retry profile" variant="secondary" onPress={() => account.refetch()} />
+        </Card>
+      )}
+      {account.data && (
+        <Card style={styles.discoveryCard}>
+          <View style={styles.discoveryRow}>
+            <Text style={styles.menuLabel}>Let other farmers find me</Text>
+            <Switch accessibilityLabel="Let other farmers find me" disabled={discovery.isPending}
+              value={discovery.isPending ? discovery.variables : account.data.discovery_enabled}
+              onValueChange={(enabled) => {
+                if (changingDiscovery.current) return;
+                changingDiscovery.current = true;
+                discovery.mutate(enabled);
+              }} />
+          </View>
+          <Text style={styles.reportText}>Other farmers can see your name, general area, crops and farming details. Your phone number and exact farm location stay private here.</Text>
+          {discovery.isError && <Text accessibilityRole="alert" style={styles.logoutText}>Could not save your discovery setting. {discovery.error.message}</Text>}
         </Card>
       )}
       <Card style={styles.menuCard}>
@@ -97,6 +125,8 @@ const styles = StyleSheet.create({
   menuCard: {
     paddingVertical: 8,
   },
+  discoveryCard: { gap: 8 },
+  discoveryRow: { flexDirection: "row", alignItems: "center", minHeight: 44, gap: 8 },
   menuRow: {
     minHeight: 58,
     flexDirection: "row",

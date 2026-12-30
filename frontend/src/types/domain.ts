@@ -79,6 +79,7 @@ export type IrrigationReport = {
   crop_name: string;
   location?: Record<string, unknown>;
   weather?: {
+    source?: "forecast" | "observed" | null;
     temperature?: number | null;
     humidity?: number | null;
     rainfall?: number | null;
@@ -99,6 +100,7 @@ export type IrrigationReport = {
     soil_moisture_level?: string | null;
   } | null;
   water_requirement?: {
+    is_estimate?: boolean | null;
     crop?: string | null;
     farm_area?: number | null;
     unit?: string | null;

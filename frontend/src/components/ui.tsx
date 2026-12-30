@@ -81,7 +81,7 @@ export function FieldInput({ label, error, left, right, style, ...props }: Input
   return (
     <View style={styles.inputWrap}>
       <Text style={styles.label}>{label}</Text>
-      <View style={[styles.inputShell, error && styles.inputError]}>
+      <View style={[styles.inputShell, error && styles.inputError, props.editable === false && styles.inputLocked]}>
         {left}
         <TextInput
           accessibilityLabel={label}
@@ -264,6 +264,9 @@ const styles = StyleSheet.create({
   },
   inputError: {
     borderColor: palette.danger,
+  },
+  inputLocked: {
+    opacity: 0.6,
   },
   errorText: {
     color: palette.danger,

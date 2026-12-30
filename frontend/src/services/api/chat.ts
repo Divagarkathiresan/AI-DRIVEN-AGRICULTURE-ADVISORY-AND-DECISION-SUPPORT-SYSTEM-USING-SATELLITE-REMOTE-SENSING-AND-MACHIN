@@ -25,7 +25,7 @@ export const createGroupConversation = async (name: string, participant_ids: str
 export const leaveGroupConversation = async (conversationId: string) =>
   apiClient.post(`/conversations/${conversationId}/leave`);
 
-export type ChatMessagePage = { messages: ChatMessage[]; has_more: boolean };
+export type ChatMessagePage = { messages: ChatMessage[]; has_more: boolean; unread_count?: number; member_count?: number };
 export type ChatMessagePayload = {
   client_id: string;
   text?: string;
@@ -33,8 +33,11 @@ export type ChatMessagePayload = {
   location?: { latitude: number; longitude: number; label?: string };
 };
 
-export const fetchChatMessages = async (conversationId: string, before?: string, signal?: AbortSignal) =>
-  (await apiClient.get<ChatMessagePage>(`/conversations/${conversationId}/messages`, { params: { before }, signal })).data;
+export const fetchChatMessages = async (conversationId: string, { before, markRead, signal }: {
+  before?: string; markRead: boolean; signal?: AbortSignal;
+}) => (await apiClient.get<ChatMessagePage>(`/conversations/${conversationId}/messages`, {
+  params: { before, mark_read: markRead }, signal,
+})).data;
 
 export const sendChatMessage = async (conversationId: string, payload: ChatMessagePayload) =>
   (await apiClient.post<ChatMessage>(`/conversations/${conversationId}/messages`, payload, payload.media ? { timeout: UPLOAD_TIMEOUT_MS } : undefined)).data;

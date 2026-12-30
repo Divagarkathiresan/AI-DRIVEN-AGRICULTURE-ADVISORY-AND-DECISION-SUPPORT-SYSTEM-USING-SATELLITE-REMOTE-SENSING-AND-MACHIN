@@ -1,12 +1,13 @@
 """MongoDB document schema for consolidated irrigation reports."""
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, FiniteFloat, Field
 
 
 class Weather(BaseModel):
+    source: Literal["forecast", "observed"] | None = None
     temperature: Optional[FiniteFloat] = None
     humidity: Optional[FiniteFloat] = None
     rainfall: Optional[FiniteFloat] = None
@@ -35,6 +36,7 @@ class WaterRequirement(BaseModel):
     unit: str
     water_requirement_mm_per_day: FiniteFloat
     water_required_liters: FiniteFloat
+    is_estimate: bool | None = None
 
 
 class Recommendation(BaseModel):

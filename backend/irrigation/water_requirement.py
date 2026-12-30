@@ -35,7 +35,8 @@ class WaterRequirementCalculator:
             "farm_area": area,
             "unit": unit,
             "water_requirement_mm_per_day": water_mm,
-            "water_required_liters": round(total_water, 2)
+            "water_required_liters": round(total_water, 2),
+            "is_estimate": crop not in WaterRequirementCalculator.CROP_WATER_REQUIREMENT,
         }
 
     @staticmethod

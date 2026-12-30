@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from .auth import CurrentUser, require_farmer
+from .auth import CurrentUser, get_account, require_farmer
 from .database import connection as db
 from .media import media_url
 from .supply_chain import normalize_image, run_transaction
@@ -67,11 +67,14 @@ def oid(value: str, detail: str = "Conversation not found") -> ObjectId:
 
 def farmer_accounts(ids: list[str]) -> dict[str, dict]:
     object_ids = [ObjectId(value) for value in ids if ObjectId.is_valid(value)]
-    return {str(user["_id"]): user for user in db.users_collection.find({"_id": {"$in": object_ids}, "$or": [{"role": "farmer"}, {"role": {"$exists": False}}]})}
+    return {str(user["_id"]): user for user in db.users_collection.find(
+        {"_id": {"$in": object_ids}, "$or": [{"role": "farmer"}, {"role": {"$exists": False}}]},
+        {"name": 1, "blocked_users": 1},
+    )}
 
 
-def conversation_response(conversation: dict, viewer_id: str, unread: int = 0) -> dict:
-    members = farmer_accounts(conversation["member_ids"])
+def conversation_response(conversation: dict, viewer_id: str, unread: int = 0, members: dict | None = None) -> dict:
+    members = farmer_accounts(conversation["member_ids"]) if members is None else members
     kind = conversation["kind"]
     other_id = next((member for member in conversation["member_ids"] if member != viewer_id), None)
     other = members.get(other_id or "", {})
@@ -95,14 +98,19 @@ def require_member(conversation_id: str, farmer_id: str) -> dict:
 
 
 @router.get("/farmers")
-def list_farmers(farmer: Farmer):
-    users = db.users_collection.find({"_id": {"$ne": ObjectId(farmer.user_id)}, "$or": [{"role": "farmer"}, {"role": {"$exists": False}}], "discovery_enabled": {"$ne": False}}, {"name": 1}).sort("name", 1)
+def list_farmers(farmer: Farmer, me: Annotated[dict, Depends(get_account)]):
+    hidden = [ObjectId(value) for value in me.get("blocked_users") or [] if ObjectId.is_valid(value)]
+    users = db.users_collection.find({
+        "_id": {"$nin": [me["_id"], *hidden]}, "$or": [{"role": "farmer"}, {"role": {"$exists": False}}],
+        "discovery_enabled": {"$ne": False}, "blocked_users": {"$nin": [farmer.user_id, me["_id"]]},
+    }, {"name": 1}).sort("name", 1)
     return {"farmers": [{"id": str(user["_id"]), "name": user.get("name", "Farmer")} for user in users]}
 
 
 @router.get("")
 def list_conversations(farmer: Farmer):
-    records = db.conversations.find({"member_ids": farmer.user_id}).sort([("last_message_at", -1), ("created_at", -1)])
+    records = list(db.conversations.find({"member_ids": farmer.user_id}).sort([("last_message_at", -1), ("created_at", -1)]))
+    members = farmer_accounts(list({member for record in records for member in record["member_ids"]}))
     counts = {
         row["_id"]: row["count"]
         for row in db.chat_messages.aggregate([
@@ -111,7 +119,7 @@ def list_conversations(farmer: Farmer):
         ])
     }
     return {
-        "conversations": [conversation_response(record, farmer.user_id, counts.get(str(record["_id"]), 0)) for record in records]
+        "conversations": [conversation_response(record, farmer.user_id, counts.get(str(record["_id"]), 0), members) for record in records]
     }
 
 
@@ -181,7 +189,7 @@ def create_group_conversation(data: GroupConversationCreate, farmer: Farmer):
 
 
 @router.get("/{conversation_id}/messages")
-def get_messages(conversation_id: str, farmer: Farmer, before: str | None = Query(default=None)):
+def get_messages(conversation_id: str, farmer: Farmer, before: str | None = Query(default=None), mark_read: bool = True):
     conversation = require_member(conversation_id, farmer.user_id)
     query = {"conversation_id": str(conversation["_id"])}
     if before is not None:
@@ -194,11 +202,20 @@ def get_messages(conversation_id: str, farmer: Farmer, before: str | None = Quer
         ]
     messages = list(db.chat_messages.find(query, MESSAGE_PROJECTION).sort([("created_at", -1), ("_id", -1)]).limit(PAGE_SIZE + 1))
     page = messages[:PAGE_SIZE]
-    response = {"messages": [message_response(message) for message in reversed(page)], "has_more": len(messages) > PAGE_SIZE}
-    if page:
+    unread = [message["_id"] for message in page if farmer.user_id in message.get("unread_by", ())]
+    response = {
+        "messages": [message_response(message) for message in reversed(page)], "has_more": len(messages) > PAGE_SIZE,
+        "member_count": len(conversation["member_ids"]), "unread_count": 0,
+    }
+    # The app asks every few seconds, so write only when there is something to mark.
+    if mark_read and unread:
         db.chat_messages.update_many(
-            {"_id": {"$in": [message["_id"] for message in page]}, "unread_by": farmer.user_id},
+            {"_id": {"$in": unread}, "unread_by": farmer.user_id},
             {"$pull": {"unread_by": farmer.user_id}},
+        )
+    if not mark_read or response["has_more"]:
+        response["unread_count"] = db.chat_messages.count_documents(
+            {"conversation_id": str(conversation["_id"]), "unread_by": farmer.user_id},
         )
     return response
 

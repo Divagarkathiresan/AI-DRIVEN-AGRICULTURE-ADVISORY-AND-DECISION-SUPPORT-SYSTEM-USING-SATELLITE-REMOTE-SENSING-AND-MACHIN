@@ -1,8 +1,9 @@
-import { type ReactNode, useMemo, useState } from "react";
-import { Image, Linking, Pressable, StyleSheet, Text, View } from "react-native";
-import { router } from "expo-router";
+import { type ReactNode, useMemo, useRef, useState } from "react";
+import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image } from "expo-image";
+import { router, useIsFocused } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Bell, CalendarDays, Check, ChevronDown, Clock3, MapPin, Package, Search, Tractor } from "lucide-react-native";
+import { ArrowRight, Bell, CalendarDays, Check, ChevronDown, Clock3, MapPin, Package, Search, Tractor } from "@/components/icons";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, FieldInput, RefreshNote, SectionHeader } from "@/components/ui";
@@ -11,12 +12,13 @@ import {
   ChoiceRow, LoadState, OrderList, PageControls, notificationsKey, supplyQuery, supplyStyles,
 } from "@/components/supply-chain/shared";
 import {
-  equipmentActions, equipmentDateTime, formatDate, formatPrice, formatQuantity, formatTime, isListingVersionConflict, listingUnitOptions, localDateValue, parseAmount, priceSuggestionKey, validateEquipmentWindow,
+  equipmentActions,
+  formatPrice, formatQuantity, isListingVersionConflict, listingUnitOptions, parseAmount, priceSuggestionKey, validateEquipmentWindow,
 } from "@/components/supply-chain/logic";
 import {
   browseEquipmentListings, changeEquipmentStatus, createEquipmentListing, createListing, getEquipmentLentToMe, getEquipmentListings,
   getListings, getOrderNotifications, removeAllEquipmentListings, removeListing, suggestListingPrice, updateListing,
-  type EquipmentAction, type EquipmentFields, type EquipmentListing, type EquipmentStatus, type Listing, type ListingFields,
+  type EquipmentAction, type EquipmentFields, type EquipmentListing, type EquipmentStatus, type FarmerListing, type ListingFields,
   type PriceSuggestionRequest,
 } from "@/services/api/supplyChain";
 import { ApiError, backendImageUrl } from "@/services/api/client";
@@ -25,6 +27,7 @@ import { pickPhotos, type PreparedPhoto } from "@/utils/photo";
 import { useAppStore } from "@/store/appStore";
 import { useFarmerFarms } from "@/hooks/use-farmer-data";
 import { palette } from "@/theme/agriculture";
+import { equipmentDateTime, formatEquipmentDate, formatEquipmentTime, formatEquipmentWindow, indiaDateString } from "@/utils/farmDates";
 
 type FarmerTab = "listings" | "orders" | "history";
 type ListingsView = "browse-equipment" | "choose" | "equipment" | "yields";
@@ -59,31 +62,20 @@ const equipmentFilterOptions = [
 ] as const;
 type EquipmentFilter = typeof equipmentFilterOptions[number]["value"];
 
-const bookingDateOptions = () => Array.from({ length: 31 }, (_, index) => {
-  const date = new Date();
-  date.setHours(0, 0, 0, 0);
-  date.setDate(date.getDate() + index);
-  return { value: localDateValue(date), label: formatDate(date) };
-});
+const bookingDateOptions = () => {
+  const now = Date.now();
+  return Array.from({ length: 31 }, (_, index) => {
+    const date = new Date(now + index * 86_400_000);
+    return { value: indiaDateString(date), label: formatEquipmentDate(date) };
+  });
+};
 
 const bookingTimeOptions = Array.from({ length: 48 }, (_, index) => {
   const hours = Math.floor(index / 2);
   const minutes = index % 2 ? 30 : 0;
   const value = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
-  return { value, label: formatTime(new Date(2000, 0, 1, hours, minutes)) };
+  return { value, label: formatEquipmentTime(new Date(equipmentDateTime("2000-01-01", value))) };
 });
-
-const formatEquipmentWindow = (item: Pick<EquipmentListing, "start_at" | "end_at" | "rental_unit">) => {
-  if (!item.start_at || !item.end_at) return "Schedule not set";
-  const start = new Date(item.start_at);
-  const end = new Date(item.end_at);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return "Schedule not set";
-  if (item.rental_unit === "hour") {
-    const endLabel = localDateValue(start) === localDateValue(end) ? formatTime(end) : `${formatDate(end)} · ${formatTime(end)}`;
-    return `${formatDate(start)} · ${formatTime(start)} – ${endLabel}`;
-  }
-  return `${formatDate(start)} – ${formatDate(end)}`;
-};
 
 const equipmentKey = (userId: string) => [...supplyQuery(userId), "equipment"];
 
@@ -92,11 +84,16 @@ function useEquipmentChange(userId: string, onChanged?: () => void) {
   const toast = useToast();
   return useMutation({
     mutationFn: async ({ item, action, label }: { item: EquipmentListing; action: EquipmentAction; label: string }) => {
+      const borrower = action === "return" ? item.lent_to
+        : action === "approve" || action === "decline" ? item.requested_by : undefined;
+      if ((action === "return" || action === "approve" || action === "decline") && !borrower?.id) {
+        throw new ApiError("The borrower is no longer available.", 409);
+      }
       if (action === "decline" || action === "revoke" || action === "cancel" || action === "return") {
-        const confirmed = await confirmAction({ title: `${label}?`, message: item.equipment_type, confirmLabel: label });
+        const confirmed = await confirmAction({ title: `${label}?`, message: [item.equipment_type, borrower?.name].filter(Boolean).join(" · "), confirmLabel: label });
         if (!confirmed) return;
       }
-      return changeEquipmentStatus(item.id, action);
+      return changeEquipmentStatus(item.id, action, borrower?.id);
     },
     onSuccess: async (result, { action }) => {
       if (!result) return;
@@ -104,10 +101,11 @@ function useEquipmentChange(userId: string, onChanged?: () => void) {
       onChanged?.();
       await queryClient.invalidateQueries({ queryKey: equipmentKey(userId) });
     },
-    onError: async (failure) => {
+    onError: async (failure, { action }) => {
       const status = failure instanceof ApiError ? failure.status : undefined;
       if (status === 409 || status === 404) {
-        toast.show("This equipment listing has changed. Refreshing the list.", "error");
+        const borrowerAction = action === "return" || action === "approve" || action === "decline";
+        toast.show(status === 409 && borrowerAction ? "The request or loan changed. Refreshing the list." : "This equipment listing has changed. Refreshing the list.", "error");
         onChanged?.();
         await queryClient.invalidateQueries({ queryKey: equipmentKey(userId) });
       } else {
@@ -130,10 +128,11 @@ export function SupplyChainScreen() {
   const [tab, setTab] = useState<FarmerTab>("listings");
   const [listingsView, setListingsView] = useState<ListingsView>("choose");
   const userId = useAppStore((state) => state.auth.userId);
+  const focused = useIsFocused();
   const notifications = useQuery({
-    queryKey: notificationsKey(userId), queryFn: () => getOrderNotifications(), refetchInterval: 20_000,
+    queryKey: notificationsKey(userId), queryFn: () => getOrderNotifications(), refetchInterval: focused ? 20_000 : false,
   });
-  const unread = notifications.data?.items.filter((notification) => !notification.read).length ?? 0;
+  const unread = notifications.data?.unread_count ?? 0;
   return (
     <AppScreen withNav avoidKeyboard>
       <View style={styles.topActions}>
@@ -197,6 +196,7 @@ function ListingChoices({ onBrowseEquipment, onLendEquipment, onSellYields }: { 
 
 function EquipmentLending() {
   const userId = useAppStore((state) => state.auth.userId);
+  const focused = useIsFocused();
   const queryClient = useQueryClient();
   const toast = useToast();
   const [fields, setFields] = useState<EquipmentFields>(emptyEquipment);
@@ -204,16 +204,17 @@ function EquipmentLending() {
   const [images, setImages] = useState<PreparedPhoto[]>([]);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
+  const submitting = useRef(false);
   const dates = useMemo(() => bookingDateOptions(), []);
-  const [bookingDate, setBookingDate] = useState(() => localDateValue(new Date()));
+  const [bookingDate, setBookingDate] = useState(() => dates[0].value);
   const [startTime, setStartTime] = useState("09:00");
   const [endTime, setEndTime] = useState("10:00");
-  const [startDate, setStartDate] = useState(() => localDateValue(new Date()));
+  const [startDate, setStartDate] = useState(() => dates[0].value);
   const [endDate, setEndDate] = useState(() => dates[1].value);
   const [equipmentFilter, setEquipmentFilter] = useState<EquipmentFilter>("all");
   const [page, setPage] = useState(1);
   const equipment = useQuery({
-    queryKey: [...equipmentKey(userId), "owned", page], queryFn: () => getEquipmentListings(page), refetchInterval: 30_000,
+    queryKey: [...equipmentKey(userId), "owned", page], queryFn: () => getEquipmentListings(page), refetchInterval: focused ? 30_000 : false,
   });
   const lend = useMutation({
     mutationFn: createEquipmentListing,
@@ -235,7 +236,13 @@ function EquipmentLending() {
         setError(failure.message);
       }
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: equipmentKey(userId) }),
+    onSettled: async () => {
+      try {
+        await queryClient.invalidateQueries({ queryKey: equipmentKey(userId) });
+      } finally {
+        submitting.current = false;
+      }
+    },
   });
   const change = useEquipmentChange(userId);
   const removeAll = useMutation({
@@ -273,17 +280,20 @@ function EquipmentLending() {
   };
 
   const submit = () => {
+    if (submitting.current) return;
     const amount = parseAmount(price, 2);
     if (!fields.equipment_type.trim() || !fields.location.trim()) return setError("Equipment type and location are required.");
     if (!Number.isFinite(amount) || amount <= 0) return setError("Enter a positive rental price with up to 2 decimal places.");
     if (!images.length) return setError("Add at least one equipment photo.");
-    const start = fields.rental_unit === "hour" ? new Date(`${bookingDate}T${startTime}:00`) : new Date(`${startDate}T00:00:00`);
-    const end = fields.rental_unit === "hour" ? new Date(`${bookingDate}T${endTime}:00`) : new Date(`${endDate}T23:59:59`);
-    const windowError = validateEquipmentWindow(start, end);
+    const hourly = fields.rental_unit === "hour";
+    const start = hourly ? equipmentDateTime(bookingDate, startTime) : equipmentDateTime(startDate, "00:00");
+    const end = hourly ? equipmentDateTime(bookingDate, endTime) : equipmentDateTime(endDate, "23:59", "59");
+    const windowError = validateEquipmentWindow(new Date(start), new Date(end));
     if (windowError) return setError(windowError);
+    submitting.current = true;
     setError("");
     lend.mutate({
-      ...fields, price: amount, start_at: equipmentDateTime(start), end_at: equipmentDateTime(end), images: images.map((image) => image.base64),
+      ...fields, price: amount, start_at: start, end_at: end, images: images.map((image) => image.base64),
     });
   };
 
@@ -297,6 +307,7 @@ function EquipmentLending() {
         <DropdownField label="Rental period" value={fields.rental_unit} placeholder="Choose rental period" options={rentalUnitOptions}
           onChange={(rental_unit) => setFields({ ...fields, rental_unit: rental_unit as EquipmentFields["rental_unit"] })} />
         {fields.rental_unit === "hour" ? <>
+          <Text style={styles.helperText}>Rental dates and times are in India time.</Text>
           <DropdownField label="Rental date" icon={<CalendarDays size={17} color={palette.primary} />} value={bookingDate} placeholder="Choose booking date" options={dates} onChange={setBookingDate} />
           <DropdownField label="Start time" icon={<Clock3 size={17} color={palette.primary} />} value={startTime} placeholder="Choose start time" options={bookingTimeOptions} onChange={setStartTime} />
           <DropdownField label="End time" icon={<Clock3 size={17} color={palette.primary} />} value={endTime} placeholder="Choose end time" options={bookingTimeOptions} onChange={setEndTime} />
@@ -327,7 +338,7 @@ function EquipmentLending() {
           <Card key={item.id} style={[supplyStyles.card, styles.equipmentCard, item.status === "lent" && styles.lentEquipmentCard, item.status === "available" && styles.availableEquipmentCard]}>
             <SectionHeader title={item.equipment_type} caption={item.location} />
             <View style={styles.equipmentImages}>
-              {item.images.map((image, index) => <Image key={`${item.id}-${index}`} source={{ uri: backendImageUrl(image) }} style={styles.equipmentImage} accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />)}
+              {item.images.map((image, index) => <Image key={`${item.id}-${index}`} source={backendImageUrl(image)} style={styles.equipmentImage} loading="lazy" cachePolicy="none" accessible accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />)}
             </View>
             <Text style={supplyStyles.strong}>{formatPrice(item.price)} per {item.rental_unit}</Text>
             <Text style={supplyStyles.info}>{formatEquipmentWindow(item)}</Text>
@@ -350,6 +361,7 @@ function EquipmentLending() {
 
 function EquipmentBrowse() {
   const userId = useAppStore((state) => state.auth.userId);
+  const focused = useIsFocused();
   const toast = useToast();
   const [draft, setDraft] = useState({ equipment_type: "", location: "" });
   const [filters, setFilters] = useState(draft);
@@ -360,13 +372,14 @@ function EquipmentBrowse() {
   const equipment = useQuery({
     queryKey: [...equipmentKey(userId), "available", filters, availablePage],
     queryFn: () => browseEquipmentListings(filters, availablePage),
-    refetchInterval: 30_000,
+    enabled: !selected,
+    refetchInterval: focused ? 30_000 : false,
   });
   const borrowedEquipment = useQuery({
     queryKey: [...equipmentKey(userId), "borrowed", borrowedPage],
     queryFn: () => getEquipmentLentToMe(borrowedPage),
-    enabled: showLentToMe,
-    refetchInterval: 30_000,
+    enabled: !selected && showLentToMe,
+    refetchInterval: focused ? 30_000 : false,
   });
   const change = useEquipmentChange(userId, () => setSelected(undefined));
 
@@ -375,7 +388,7 @@ function EquipmentBrowse() {
       <Card style={supplyStyles.card}>
         <SectionHeader title={selected.equipment_type} caption={`${selected.location} · Offered by ${selected.farmer_name || "Name unavailable"}`} />
         <View style={styles.equipmentDetailImages}>
-          {selected.images.map((image, index) => <Image key={`${selected.id}-${index}`} source={{ uri: backendImageUrl(image) }} style={styles.equipmentDetailImage} accessibilityLabel={`${selected.equipment_type} photo ${index + 1}`} />)}
+          {selected.images.map((image, index) => <Image key={`${selected.id}-${index}`} source={backendImageUrl(image)} style={styles.equipmentDetailImage} loading="lazy" cachePolicy="none" accessible accessibilityLabel={`${selected.equipment_type} photo ${index + 1}`} />)}
         </View>
         <Text style={supplyStyles.strong}>{formatPrice(selected.price)} per {selected.rental_unit}</Text>
         <Text style={supplyStyles.info}>{formatEquipmentWindow(selected)}</Text>
@@ -398,7 +411,7 @@ function EquipmentBrowse() {
             <Card key={item.id} style={[supplyStyles.card, styles.equipmentCard, item.status === "lent" && styles.lentEquipmentCard, item.status === "available" && styles.availableEquipmentCard]}>
               <SectionHeader title={item.equipment_type} caption={`${item.location} · Offered by ${item.farmer_name || "Name unavailable"}`} />
               <View style={styles.equipmentImages}>
-                {item.images.map((image, index) => <Image key={`${item.id}-${index}`} source={{ uri: backendImageUrl(image) }} style={styles.equipmentImage} accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />)}
+                {item.images.map((image, index) => <Image key={`${item.id}-${index}`} source={backendImageUrl(image)} style={styles.equipmentImage} loading="lazy" cachePolicy="none" accessible accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />)}
               </View>
               <Text style={supplyStyles.strong}>{formatPrice(item.price)} per {item.rental_unit}</Text>
               <Text style={supplyStyles.info}>{formatEquipmentWindow(item)}</Text>
@@ -438,7 +451,7 @@ function EquipmentBrowse() {
             <Text style={styles.browseEquipmentOwner}>Offered by <Text style={styles.browseEquipmentOwnerName}>{item.farmer_name || "Name unavailable"}</Text></Text>
             {item.images.length > 0 ? <View style={styles.browseGallery}>
               {item.images.slice(0, 3).map((image, index) => <View key={`${item.id}-${index}`} style={styles.browseGalleryItem}>
-                <Image source={{ uri: backendImageUrl(image) }} style={styles.browseGalleryImage} resizeMode="cover" accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />
+                <Image source={backendImageUrl(image)} style={styles.browseGalleryImage} contentFit="cover" loading="lazy" cachePolicy="none" accessible accessibilityLabel={`${item.equipment_type} photo ${index + 1}`} />
                 {index === 2 && item.images.length > 3 ? <View style={styles.browseGalleryOverlay}><Text style={styles.browseGalleryCount}>+{item.images.length - 3}</Text></View> : null}
               </View>)}
             </View> : <View style={styles.browseGalleryEmpty}><Tractor size={24} color={palette.primary} /><Text style={styles.browseGalleryEmptyText}>No photos available</Text></View>}
@@ -459,11 +472,11 @@ function FarmerListings() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const [page, setPage] = useState(1);
-  const [editing, setEditing] = useState<Listing | "new" | null>(null);
+  const [editing, setEditing] = useState<FarmerListing | "new" | null>(null);
   const queryKey = [...supplyQuery(userId), "listings"];
   const listings = useQuery({ queryKey: [...queryKey, page], queryFn: () => getListings(page) });
   const remove = useMutation({
-    mutationFn: async (listing: Listing) => {
+    mutationFn: async (listing: FarmerListing) => {
       const confirmed = await confirmAction({
         title: "Remove listing?",
         message: `Remove the ${listing.crop_name} · ${listing.variety} listing from the marketplace?`,
@@ -497,8 +510,9 @@ function FarmerListings() {
             <SectionHeader title={`${listing.crop_name} · ${listing.variety}`} caption={`${listing.quality} · ${listing.location}`} />
             <Text style={supplyStyles.strong}>{formatPrice(listing.price)} per {listing.unit}</Text>
             <Text style={supplyStyles.info}>
-              Total stock · {formatQuantity(listing.quantity)} {listing.unit} · {listing.available ? (listing.quantity > 0 ? "Listed" : "Out of stock") : "Hidden"}
+              Available to sell · {formatQuantity(listing.quantity)} {listing.unit} · {listing.available ? (listing.quantity > 0 ? "Listed" : "Out of stock") : "Hidden"}
             </Text>
+            {!!listing.reserved && <Text style={supplyStyles.info}>{formatQuantity(listing.reserved)} {listing.unit} reserved in open orders</Text>}
             <Text style={supplyStyles.info}>{listing.description}</Text>
             <View style={supplyStyles.row}>
               <AppButton title="Edit listing" variant="secondary" onPress={() => setEditing(listing)} />
@@ -512,7 +526,7 @@ function FarmerListings() {
   );
 }
 
-function ListingEditor({ listing, onClose, onReturnToList }: { listing?: Listing; onClose: () => void; onReturnToList: () => void }) {
+function ListingEditor({ listing, onClose, onReturnToList }: { listing?: FarmerListing; onClose: () => void; onReturnToList: () => void }) {
   const [fields, setFields] = useState<ListingFields>(listing ?? emptyListing);
   const [selectedFarmId, setSelectedFarmId] = useState("");
   const [quantity, setQuantity] = useState(listing ? String(listing.quantity) : "");
@@ -520,10 +534,13 @@ function ListingEditor({ listing, onClose, onReturnToList }: { listing?: Listing
   const [image, setImage] = useState<PreparedPhoto>();
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
+  const submitting = useRef(false);
   const userId = useAppStore((state) => state.auth.userId);
   const queryClient = useQueryClient();
   const toast = useToast();
   const farms = useFarmerFarms();
+  const reserved = listing?.reserved ?? 0;
+  const productLocked = reserved > 0;
   const yieldOptions = useMemo(() => {
     const options = (farms.data ?? [])
       .filter((farm) => Boolean(farm.crop_name?.trim()))
@@ -531,6 +548,7 @@ function ListingEditor({ listing, onClose, onReturnToList }: { listing?: Listing
       .filter((option) => Boolean(option.value));
     return options;
   }, [farms.data]);
+  const matchingFarms = productLocked ? yieldOptions.filter((farm) => farm.crop.toLowerCase() === fields.crop_name.toLowerCase()) : [];
   const save = useMutation({
     mutationFn: ({ values, photo }: { values: ListingFields; photo?: string }) =>
       listing ? updateListing(listing.id, { ...values, image: photo, version: listing.version })
@@ -553,6 +571,7 @@ function ListingEditor({ listing, onClose, onReturnToList }: { listing?: Listing
       void queryClient.invalidateQueries({ queryKey: [...supplyQuery(userId), "listings"] });
       onReturnToList();
     },
+    onSettled: () => { submitting.current = false; },
   });
   const suggestionInputs: PriceSuggestionRequest = {
     farm_id: selectedFarmId,
@@ -570,9 +589,9 @@ function ListingEditor({ listing, onClose, onReturnToList }: { listing?: Listing
 
   const requestSuggestion = () => {
     const { farm_id, crop_name, unit, quality, location, quantity: stock } = suggestionInputs;
-    if (!farm_id) return setError("Choose the farm yield before requesting a price suggestion.");
+    if (!farm_id) return setError(productLocked ? "Choose a farm for the price suggestion." : "Choose the farm yield before requesting a price suggestion.");
     if (!crop_name || !unit || !quality || !location || !Number.isFinite(stock) || stock <= 0) {
-      return setError("Choose a farm yield and enter quality, district, unit, and total stock before requesting a price suggestion.");
+      return setError("Choose a farm yield and enter quality, district, unit, and available stock before requesting a price suggestion.");
     }
     setError("");
     priceSuggestion.mutate(suggestionInputs);
@@ -593,14 +612,16 @@ function ListingEditor({ listing, onClose, onReturnToList }: { listing?: Listing
   };
 
   const submit = () => {
+    if (submitting.current) return;
     const values = { ...fields, quantity: parseAmount(quantity, 3), price: parseAmount(price, 2) };
     for (const [field, label] of textFields) {
       values[field] = values[field].trim();
       if (!values[field]) return setError(`${label} is required.`);
     }
-    if (!Number.isFinite(values.quantity)) return setError("Enter total stock from 0 to 1,000,000 with up to 3 decimal places.");
+    if (!Number.isFinite(values.quantity)) return setError("Enter available stock from 0 to 1,000,000 with up to 3 decimal places.");
     if (!Number.isFinite(values.price) || values.price <= 0) return setError("Enter a positive price with up to 2 decimal places.");
     if (!listing && !image) return setError("Choose a crop image.");
+    submitting.current = true;
     setError("");
     const { crop_name, variety, description, quality, unit, location, quantity: stock, price: unitPrice, available } = values;
     save.mutate({ values: { crop_name, variety, description, quality, unit, location, quantity: stock, price: unitPrice, available }, photo: image?.base64 });
@@ -609,12 +630,13 @@ function ListingEditor({ listing, onClose, onReturnToList }: { listing?: Listing
   return (
     <Card style={supplyStyles.card}>
       <SectionHeader title={listing ? "Edit farm-yield listing" : "Sell a farm yield"} caption="List produce harvested from one of your saved farms." />
+      {productLocked && <Text style={styles.helperText}>Open orders lock the crop, variety, quality and unit.</Text>}
       <DropdownField
         label="Farm yield"
         value={selectedFarmId}
-        placeholder={farms.isPending ? "Loading your farms…" : "Choose a crop from your farms"}
+        placeholder={listing?.crop_name ?? (farms.isPending ? "Loading your farms…" : "Choose a crop from your farms")}
         options={yieldOptions}
-        disabled={farms.isPending || yieldOptions.length === 0}
+        disabled={productLocked || farms.isPending || yieldOptions.length === 0}
         onChange={(farmId) => {
           const farm = yieldOptions.find((option) => option.value === farmId);
           if (!farm) return;
@@ -630,22 +652,27 @@ function ListingEditor({ listing, onClose, onReturnToList }: { listing?: Listing
         </>
       )}
       {farms.data && yieldOptions.length === 0 && !listing && <Text style={styles.helperText}>Add a farm with a crop first, then return here to list its yield.</Text>}
-      <DropdownField label="Quality" value={fields.quality} placeholder="Choose quality" options={qualityOptions}
+      <DropdownField label="Quality" value={fields.quality} placeholder={fields.quality || "Choose quality"} options={qualityOptions} disabled={productLocked}
         onChange={(quality) => { setFields({ ...fields, quality }); }} />
       {listingFields.map(([field, label]) => (
         <FieldInput key={field} label={label} accessibilityLabel={label} value={fields[field]} multiline={field === "description"}
-          maxLength={field === "description" ? 2000 : 120} onChangeText={(value) => { setFields({ ...fields, [field]: value }); }} />
+          editable={field !== "variety" || !productLocked} maxLength={field === "description" ? 2000 : 120}
+          onChangeText={(value) => { setFields({ ...fields, [field]: value }); }} />
       ))}
-      <DropdownField label="Unit" value={fields.unit} placeholder="Choose selling unit" options={listingUnitOptions(listing?.unit ?? "")}
+      <DropdownField label="Unit" value={fields.unit} placeholder="Choose selling unit" options={listingUnitOptions(listing?.unit ?? "")} disabled={productLocked}
         onChange={(unit) => { setFields({ ...fields, unit }); }} />
       <FieldInput label="District" accessibilityLabel="District" value={fields.location} maxLength={120}
         onChangeText={(location) => setFields({ ...fields, location })} />
-      <FieldInput label="Total stock" accessibilityLabel="Total stock" value={quantity} onChangeText={setQuantity} keyboardType="decimal-pad" />
+      <FieldInput label="Available to sell" accessibilityLabel="Available to sell" value={quantity} onChangeText={setQuantity} keyboardType="decimal-pad" />
+      {productLocked && <Text style={styles.helperText}>{formatQuantity(reserved)} {listing?.unit} reserved in open orders</Text>}
+      {productLocked && matchingFarms.length > 0 && <DropdownField label="Farm for price suggestion" value={selectedFarmId}
+        placeholder="Choose a farm" options={matchingFarms} onChange={setSelectedFarmId} />}
       <View style={styles.priceRow}>
         <View style={styles.priceField}>
           <FieldInput label="Price per unit (INR)" accessibilityLabel="Price per unit (INR)" value={price} onChangeText={setPrice} keyboardType="decimal-pad" />
         </View>
-        <AppButton title="Suggest Price" variant="secondary" loading={priceSuggestion.isPending} onPress={requestSuggestion} style={styles.suggestButton} />
+        <AppButton title="Suggest Price" variant="secondary" loading={priceSuggestion.isPending} disabled={productLocked && matchingFarms.length === 0}
+          onPress={requestSuggestion} style={styles.suggestButton} />
       </View>
       {currentSuggestion && priceSuggestion.error && <Text accessibilityRole="alert" style={supplyStyles.error}>{priceSuggestion.error.message}</Text>}
       {suggestion && (

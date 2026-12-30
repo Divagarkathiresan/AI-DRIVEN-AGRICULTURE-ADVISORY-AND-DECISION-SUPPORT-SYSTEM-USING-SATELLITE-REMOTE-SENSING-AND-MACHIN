@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsFocused } from "expo-router";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
 import { AppButton, Card, RefreshNote, SectionHeader } from "@/components/ui";
@@ -64,13 +65,14 @@ export function PageControls({ page, more, setPage }: { page: number; more?: boo
 
 export function OrderList({ farmer, history }: { farmer: boolean; history: boolean }) {
   const userId = useAppStore((state) => state.auth.userId);
+  const focused = useIsFocused();
   const [page, setPage] = useState(1);
   const queryClient = useQueryClient();
   const toast = useToast();
   const orders = useQuery({
     queryKey: [...supplyQuery(userId), "orders", history, page],
     queryFn: () => getOrders(history, page),
-    refetchInterval: history ? false : 20_000,
+    refetchInterval: focused && !history ? 20_000 : false,
   });
   const change = useMutation({
     mutationFn: async ({ id, status, label }: { id: string; status: OrderStatus; label: string }) => {

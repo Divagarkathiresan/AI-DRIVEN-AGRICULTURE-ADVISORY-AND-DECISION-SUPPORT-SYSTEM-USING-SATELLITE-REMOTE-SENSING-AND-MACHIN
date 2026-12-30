@@ -3,9 +3,11 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { clearAuthSession, loadAuthSession, saveAuthSession } from "@/services/authStorage";
+import { clearOrderAttempts, loadOrderAttempts, removeOrderAttempt, saveOrderAttempt } from "@/services/orderAttemptStorage";
 import type { ChatMessagePayload } from "@/services/api/chat";
 import type { OrderRequest } from "@/services/api/supplyChain";
 import { farmSubmissionKey } from "@/utils/farmInputs";
+import { canRevokeSession } from "@/utils/authSession";
 import type { AppNotification, AuthSession, CropPredictionResult, Farm, FarmDraft } from "@/types/domain";
 
 type FailedText = { payload: Pick<ChatMessagePayload, "client_id"> & { text: string }; error: string };
@@ -50,8 +52,8 @@ type AppState = {
   orderAttempts: OrderRequest[];
   setChatDraft: (id: string, text: string) => void;
   setFailedChatText: (id: string, failure?: FailedText) => void;
-  rememberOrderAttempt: (attempt: OrderRequest) => void;
-  forgetOrderAttempt: (requestId: string) => void;
+  rememberOrderAttempt: (attempt: OrderRequest, accessToken: string) => Promise<OrderRequest>;
+  forgetOrderAttempt: (requestId: string, userId: string) => Promise<void>;
   initializeAuth: () => Promise<void>;
   setAuthenticated: (session: Omit<AuthSession, "isAuthenticated">) => Promise<void>;
   logout: () => Promise<void>;
@@ -87,8 +89,12 @@ export const useAppStore = create<AppState>()(
             await useAppStore.persist?.rehydrate();
             const { session, needsLogin } = await loadAuthSession();
             const sessionExpired = !session && (needsLogin || Boolean(get().ownerId));
+            const orderAttempts = session?.role === "buyer"
+              ? await loadOrderAttempts(session.userId).catch(() => []) : [];
+            if (session?.role === "farmer") await clearOrderAttempts().catch(() => undefined);
             set({
               ...(session && session.userId !== get().ownerId ? emptyAccountData(session.userId) : {}),
+              orderAttempts,
               auth: session ?? defaultAuth,
               needsLogin: sessionExpired,
               sessionExpired,
@@ -102,16 +108,24 @@ export const useAppStore = create<AppState>()(
       setAuthenticated: async (session) => {
         const auth = { ...session, receivedAt: session.receivedAt ?? Date.now(), isAuthenticated: true };
         await saveAuthSession(auth);
+        const orderAttempts = session.role === "buyer"
+          ? await loadOrderAttempts(session.userId).catch(() => []) : [];
+        if (session.role !== "buyer") await clearOrderAttempts().catch(() => undefined);
         set({
           ...(session.userId === get().ownerId ? {} : emptyAccountData(session.userId)),
+          orderAttempts,
           auth,
           needsLogin: false,
           sessionExpired: false,
         });
       },
       logout: async () => {
+        const { auth } = get();
         set({ ...emptyAccountData(), auth: defaultAuth, needsLogin: true, sessionExpired: false });
-        await clearAuthSession();
+        if (canRevokeSession(auth)) {
+          void import("@/services/api/client").then(({ revokeAuthSession }) => revokeAuthSession(auth.accessToken)).catch(() => undefined);
+        }
+        await Promise.all([clearAuthSession(), clearOrderAttempts()]);
       },
       expireSession: async (accessToken) => {
         if (!accessToken || get().auth.accessToken !== accessToken) return;
@@ -120,12 +134,19 @@ export const useAppStore = create<AppState>()(
       },
       setChatDraft: (id, text) => set((state) => ({ chatDrafts: { ...state.chatDrafts, [id]: text } })),
       setFailedChatText: (id, failure) => set((state) => ({ failedChatTexts: { ...state.failedChatTexts, [id]: failure } })),
-      rememberOrderAttempt: (attempt) => set((state) => ({
-        orderAttempts: [...state.orderAttempts.filter((item) => item.request_id !== attempt.request_id), attempt],
-      })),
-      forgetOrderAttempt: (requestId) => set((state) => ({
-        orderAttempts: state.orderAttempts.filter((item) => item.request_id !== requestId),
-      })),
+      rememberOrderAttempt: async (proposed, accessToken) => {
+        const { auth } = get();
+        if (!accessToken || auth.accessToken !== accessToken || auth.role !== "buyer") throw new Error("Your session changed.");
+        const { attempt, attempts } = await saveOrderAttempt(auth.userId, proposed);
+        if (get().auth.accessToken !== accessToken) throw new Error("Your session changed.");
+        set({ orderAttempts: attempts });
+        return attempt;
+      },
+      forgetOrderAttempt: async (requestId, userId) => {
+        if (get().ownerId !== userId) return;
+        const attempts = await removeOrderAttempt(userId, requestId);
+        if (get().ownerId === userId) set({ orderAttempts: attempts });
+      },
       updateFarmDraft: (values) =>
         set((state) => ({ addFarmDraft: { ...state.addFarmDraft, ...values } })),
       resetFarmDraft: (userId) =>

@@ -5,8 +5,10 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 const load = createRequire(import.meta.url);
-const { equipmentActions, equipmentDateTime, localDateValue, orderActions, orderTotalMinor, parseAmount, priceSuggestionKey, validateEquipmentWindow } =
+const { equipmentActions, orderActions, orderTotalMinor, parseAmount, priceSuggestionKey, validateEquipmentWindow } =
   load("../logic.ts") as typeof import("../logic");
+const { equipmentDateTime, formatEquipmentWindow, indiaDateString } =
+  load("../../../utils/farmDates.ts") as typeof import("../../../utils/farmDates");
 
 test("an equipment window must have a future end after its start", () => {
   const start = new Date("2026-12-27T09:00:00+05:30");
@@ -17,15 +19,19 @@ test("an equipment window must have a future end after its start", () => {
   assert.match(validateEquipmentWindow(new Date("invalid"), end, 0) ?? "", /after/);
 });
 
-test("equipment dates use the user's local calendar", () => {
-  assert.equal(localDateValue(new Date(2026, 0, 2, 0, 5)), "2026-01-02");
+test("equipment dates use the India calendar at local midnight", () => {
+  assert.equal(indiaDateString(new Date("2026-01-03T18:29:59Z")), "2026-01-03");
+  assert.equal(indiaDateString(new Date("2026-01-03T18:30:00Z")), "2026-01-04");
 });
 
-test("equipment datetimes keep the local wall time and include a numeric offset", () => {
-  const local = new Date(2026, 0, 2, 0, 5, 19);
-  const payload = equipmentDateTime(local);
-  assert.match(payload, /^2026-01-02T00:05:19[+-]\d{2}:\d{2}$/);
-  assert.equal(Date.parse(payload), local.getTime());
+test("one India rental day displays as one date even when it spans two UTC dates", () => {
+  const start_at = equipmentDateTime("2026-01-04", "00:00");
+  const end_at = equipmentDateTime("2026-01-04", "23:59", "59");
+  assert.equal(new Date(start_at).toISOString(), "2026-01-03T18:30:00.000Z");
+  assert.equal(new Date(end_at).toISOString(), "2026-01-04T18:29:59.000Z");
+  const times = { start_at: new Date(start_at).toISOString(), end_at: new Date(end_at).toISOString() };
+  assert.equal(formatEquipmentWindow({ ...times, rental_unit: "day" }), "4 Jan 2026");
+  assert.match(formatEquipmentWindow({ ...times, rental_unit: "hour" }), /4 Jan 2026 · 12:00 am – 11:59 pm \(India time\)/i);
 });
 
 test("equipment actions depend on ownership and status", () => {

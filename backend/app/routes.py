@@ -1,5 +1,6 @@
 import logging
 import os
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from threading import BoundedSemaphore
@@ -7,20 +8,26 @@ from typing import Annotated, Optional
 
 import pandas as pd
 import requests
+from bson import ObjectId
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from PIL import Image, UnidentifiedImageError
 from pydantic import FiniteFloat
+from pymongo import UpdateOne
+from pymongo.errors import PyMongoError
+from sklearn.ensemble import RandomForestClassifier
 
 from irrigation.irrigation_service import IMAGE_FILES, IrrigationService
+from irrigation.recommendation import IrrigationRecommendation
 from irrigation.weather import has_required_weather
 from .auth import CurrentUser, require_farmer
 from .carbon.carbon_service import generate_carbon_report
 from .carbon_schema import CarbonCreditRequest
+from .database import connection
 from .database.models import (
     create_farm, get_carbon_reports_by_farm, get_farm_by_id, get_farms_by_user,
-    get_irrigation_report_by_date, get_irrigation_reports_by_farm, get_market_price_history,
+    get_irrigation_report_by_date, get_irrigation_reports_by_farm, get_irrigation_reports_by_range, get_market_price_history,
     save_carbon_report, save_irrigation_report, save_prediction,
 )
 from .farm_schema import Farm
@@ -127,48 +134,130 @@ def add_crop_stage(report: dict, farm: dict, report_date: date):
         report["crop_stage"] = compute_crop_stage(farm.get("crop_name"), crop_day)
 
 
-def report_needs_refresh(report: dict, report_date: date):
-    if not has_required_weather(report.get("weather")):
-        return True
-    if (
-        (report.get("recommendation") or {}).get("irrigation_status") == "Unavailable"
-        or (report.get("satellite") or {}).get("average_ndvi") is None
-    ):
-        return True
-    if report_date < today():
-        return False
+def _report_creation_day(report: dict):
     created = report.get("created_at")
     if isinstance(created, str):
         try:
             created = datetime.fromisoformat(created)
         except ValueError:
-            return True
+            return None
     if not isinstance(created, datetime):
-        return True
+        return None
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
-    return created.astimezone(INDIA).date() < today()
+    return created.astimezone(INDIA).date()
+
+
+def _uses_forecast(report: dict, report_date: date):
+    created = _report_creation_day(report)
+    return (report.get("weather") or {}).get("source") == "forecast" or (
+        created is not None and created <= report_date
+    )
+
+
+def report_needs_refresh(report: dict, report_date: date, current_date: date):
+    if report_date < current_date and _uses_forecast(report, report_date):
+        return report.get("_archive_checked_on") != current_date.isoformat()
+    if (
+        not has_required_weather(report.get("weather"))
+        or (report.get("recommendation") or {}).get("irrigation_status") == "Unavailable"
+        or (report.get("satellite") or {}).get("average_ndvi") is None
+    ):
+        return True
+    created = _report_creation_day(report)
+    return report_date >= current_date and (created is None or created < current_date)
+
+
+@contextmanager
+def _report_slot():
+    if not report_slots.acquire(blocking=False):
+        raise HTTPException(503, "Irrigation report generation is busy. Try again shortly.", headers={"Retry-After": "5"})
+    try:
+        yield
+    finally:
+        report_slots.release()
+
+
+def _save_generated_report(data: dict, farm: dict, report_date: date):
+    add_crop_stage(data, farm, report_date)
+    report = IrrigationReport(**data).model_dump()
+    if report["recommendation"]["irrigation_status"] != "Unavailable":
+        save_irrigation_report(report)
+    return report
+
+
+def _present_saved_report(report: dict, farm: dict, report_date: date, *, include_id=False):
+    if not include_id:
+        report.pop("_id", None)
+    report.pop("_archive_checked_on", None)
+    water = report.get("water_requirement") or {}
+    if _uses_forecast(report, report_date):
+        weather = report.get("weather") or {}
+        if weather.get("source") != "forecast":
+            weather["source"] = "forecast"
+            report["weather"] = weather
+            satellite = report.get("satellite") or {}
+            if (
+                has_required_weather(weather) and satellite.get("average_ndvi") is not None
+                and "water_requirement_mm_per_day" in water and "water_required_liters" in water
+            ):
+                advice = IrrigationService.build_advice(weather, satellite, water)
+                generated_at = (report.get("recommendation") or {}).get("generated_at")
+                if generated_at:
+                    advice["recommendation"]["generated_at"] = generated_at
+                report.update(advice)
+    recommendation = report.get("recommendation")
+    daily_liters = water.get("water_required_liters")
+    if recommendation and isinstance(daily_liters, (float, int)):
+        recommendation.update(IrrigationRecommendation.water_application(
+            recommendation.get("irrigation_status"), daily_liters,
+        ))
+    add_crop_stage(report, farm, report_date)
+    return report_with_image_links(report)
+
+
+def _record_archive_checks(checks: list[UpdateOne]):
+    if checks:
+        try:
+            connection.irrigation_reports_collection.bulk_write(checks, ordered=False)
+        except PyMongoError:
+            logger.exception("Could not record irrigation archive checks")
+
+
+def _refresh_report(farm: dict, report_date: date, current_date: date, previous: dict | None, checks: list[UpdateOne], inputs=None):
+    farm_id = str(farm["_id"])
+    day = report_date.isoformat()
+    if previous is not None and report_date < current_date and _uses_forecast(previous, report_date):
+        if inputs is None:
+            inputs = IrrigationService.get_report_inputs(farm_id, farm, [day])[day]
+        weather, satellite = inputs
+        if satellite is None and (previous.get("satellite") or {}).get("average_ndvi") is not None:
+            satellite = previous["satellite"].copy()
+            inputs = weather, satellite
+        if not has_required_weather(weather) or satellite is None:
+            # Avoid replacing a report that another request has already refreshed.
+            checks.append(UpdateOne(
+                {"_id": ObjectId(previous["_id"]), "created_at": previous.get("created_at")},
+                {"$max": {"_archive_checked_on": current_date.isoformat()}},
+            ))
+            return _present_saved_report(previous, farm, report_date)
+
+    data = IrrigationService.generate_irrigation_plan(farm_id, farm, day, inputs)
+    return report_with_image_links(_save_generated_report(data, farm, report_date))
 
 
 def _generate_plan_for_date(farm: dict, report_date: date, report: dict | None = None):
     farm_id = str(farm["_id"])
     if report is None:
         report = get_irrigation_report_by_date(farm_id, report_date.isoformat())
-    if report is None or report_needs_refresh(report, report_date):
-        if not report_slots.acquire(blocking=False):
-            raise HTTPException(503, "Irrigation report generation is busy. Try again shortly.", headers={"Retry-After": "5"})
-        try:
-            data = IrrigationService.generate_irrigation_plan(farm_id, farm, report_date.isoformat())
-            add_crop_stage(data, farm, report_date)
-            report = IrrigationReport(**data).model_dump()
-            if report["recommendation"]["irrigation_status"] != "Unavailable":
-                save_irrigation_report(report)
-        finally:
-            report_slots.release()
-    else:
-        report.pop("_id", None)
-        add_crop_stage(report, farm, report_date)
-    return report_with_image_links(report)
+    current_date = today()
+    if report is None or report_needs_refresh(report, report_date, current_date):
+        with _report_slot():
+            checks = []
+            refreshed = _refresh_report(farm, report_date, current_date, report, checks)
+            _record_archive_checks(checks)
+            return refreshed
+    return _present_saved_report(report, farm, report_date)
 
 
 @router.get("/farm/{farm_id}/irrigation/report", response_model=IrrigationReport)
@@ -210,21 +299,57 @@ def get_irrigation_plan_bulk(
         raise HTTPException(status_code=422, detail="Report range may contain at most 31 days")
     validate_report_date(end_date)
 
-    results = []
-    current_date = start_date
-    while current_date <= end_date:
-        try:
-            report = _generate_plan_for_date(farm, current_date)
-            results.append({"date": current_date.isoformat(), "status": "success", "report": report})
-        except HTTPException:
-            raise
-        except Exception:
-            logger.exception("Could not generate an irrigation report")
-            results.append({"date": current_date.isoformat(), "status": "error", "detail": "Could not generate report"})
-        current_date += timedelta(days=1)
+    current_date = today()
+    farm_id = str(farm["_id"])
+    targets = [start_date + timedelta(days=offset) for offset in range((end_date - start_date).days + 1)]
+    dates = {target.isoformat(): target for target in targets}
+    reports = {}
+    pending = []
+    try:
+        saved = get_irrigation_reports_by_range(farm_id, start_date.isoformat(), end_date.isoformat())
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Could not load saved irrigation reports")
+    else:
+        for day, target in dates.items():
+            try:
+                report = saved.get(day)
+                if report is None or report_needs_refresh(report, target, current_date):
+                    pending.append(day)
+                else:
+                    reports[day] = _present_saved_report(report, farm, target)
+            except HTTPException:
+                raise
+            except Exception:
+                logger.exception("Could not read saved irrigation report for %s", day)
 
+    if pending:
+        with _report_slot():
+            try:
+                inputs = IrrigationService.get_report_inputs(farm_id, farm, pending)
+            except HTTPException:
+                raise
+            except Exception:
+                logger.exception("Could not load irrigation report inputs")
+            else:
+                checks = []
+                for day in pending:
+                    try:
+                        reports[day] = _refresh_report(farm, dates[day], current_date, saved.get(day), checks, inputs[day])
+                    except HTTPException:
+                        raise
+                    except Exception:
+                        logger.exception("Could not generate an irrigation report for %s", day)
+                _record_archive_checks(checks)
+
+    results = [
+        {"date": day, "status": "success", "report": reports[day]} if day in reports
+        else {"date": day, "status": "error", "detail": "Could not generate report"}
+        for day in dates
+    ]
     return {
-        "farm_id": str(farm["_id"]), "start_date": start_date.isoformat(), "end_date": end_date.isoformat(),
+        "farm_id": farm_id, "start_date": start_date.isoformat(), "end_date": end_date.isoformat(),
         "total": len(results), "results": results,
     }
 
@@ -259,6 +384,8 @@ def create_irrigation_report(
     for field in IMAGE_FILES:
         data["satellite"][field] = None
     data["created_at"] = datetime.now(timezone.utc)
+    if data["created_at"].astimezone(INDIA).date() <= report_date:
+        data["weather"]["source"] = "forecast"
     report_id = save_irrigation_report(data, replace=False)
     return {
         "message": "Irrigation report created successfully", "report_id": str(report_id),
@@ -269,10 +396,16 @@ def create_irrigation_report(
 @router.post("/predict")
 def predict_crop(data: CropInput, current_user: CurrentUser = Depends(require_farmer)):
     sample = pd.DataFrame([data.model_dump(exclude={"phone"})])
-    prediction = model.predict(sample)
+    probabilities = model.predict_proba(sample)[0]
+    if type(model) is RandomForestClassifier and model.n_outputs_ == 1:
+        # RandomForestClassifier.predict uses the first maximum in classes_ order.
+        class_index = int(probabilities.argmax())
+        prediction = model.classes_[[class_index]]
+    else:
+        prediction = model.predict(sample)
+        class_index = list(model.classes_).index(prediction[0])
     recommended_crop = str(encoder.inverse_transform(prediction)[0])
-    class_index = list(model.classes_).index(prediction[0])
-    confidence = float(model.predict_proba(sample)[0][class_index])
+    confidence = float(probabilities[class_index])
 
     save_prediction({
         **data.model_dump(), "user_id": current_user.user_id, "recommended_crop": recommended_crop,
@@ -285,13 +418,16 @@ def predict_crop(data: CropInput, current_user: CurrentUser = Depends(require_fa
 def get_farm_irrigation_reports(farm_id: str, current_user: CurrentUser = Depends(require_farmer)):
     farm = owned_farm(farm_id, current_user)
     reports = get_irrigation_reports_by_farm(str(farm["_id"]))
+    result = []
     for report in reports:
         try:
             report_date = date.fromisoformat(report["report_date"])
         except (ValueError, TypeError):
+            report.pop("_archive_checked_on", None)
+            result.append(report_with_image_links(report))
             continue
-        add_crop_stage(report, farm, report_date)
-    return {"reports": [report_with_image_links(report) for report in reports]}
+        result.append(_present_saved_report(report, farm, report_date, include_id=True))
+    return {"reports": result}
 
 
 @router.get("/farms")

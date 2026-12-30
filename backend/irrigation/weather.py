@@ -26,8 +26,25 @@ class WeatherService:
 
     @staticmethod
     def get_weather(latitude: float, longitude: float, report_date: str):
+        return WeatherService._get_weather_days(latitude, longitude, [report_date], today())[report_date]
+
+    @staticmethod
+    def get_weather_range(latitude: float, longitude: float, report_dates: list[str], pool):
         current_date = today()
-        target = date.fromisoformat(report_date)
+        archive = []
+        forecast = []
+        for report_date in report_dates:
+            dates = archive if date.fromisoformat(report_date) < current_date else forecast
+            dates.append(report_date)
+        jobs = [
+            pool.submit(WeatherService._get_weather_days, latitude, longitude, dates, current_date)
+            for dates in (archive, forecast) if dates
+        ]
+        return {day: weather for job in jobs for day, weather in job.result().items()}
+
+    @staticmethod
+    def _get_weather_days(latitude: float, longitude: float, report_dates: list[str], current_date: date):
+        target = max(map(date.fromisoformat, report_dates))
         archive = target < current_date
         params = {
             "latitude": latitude,
@@ -39,7 +56,7 @@ class WeatherService:
             "timezone": INDIA.key,
         }
         if archive:
-            params.update(start_date=report_date, end_date=report_date)
+            params.update(start_date=min(report_dates), end_date=max(report_dates))
         else:
             params["forecast_days"] = (target - current_date).days + 1
 
@@ -51,18 +68,26 @@ class WeatherService:
             )
             response.raise_for_status()
             daily = response.json()["daily"]
-            index = daily["time"].index(report_date)
+            indices = {}
+            for index, day in enumerate(daily["time"]):
+                indices.setdefault(day, index)
         except (requests.RequestException, KeyError, TypeError, ValueError) as error:
             failure_response = getattr(error, "response", response)
             if failure_response is None:
                 failure_response = response
             logger.warning("Weather data is unavailable (%s, status=%s)",
                            type(error).__name__, getattr(failure_response, "status_code", None))
-            return dict.fromkeys(WEATHER_KEYS)
+            return {day: dict.fromkeys(WEATHER_KEYS) for day in report_dates}
 
-        weather = {}
-        for name, field in WEATHER_KEYS.items():
-            values = daily.get(field)
-            value = values[index] if isinstance(values, list) and index < len(values) else None
-            weather[name] = value if isinstance(value, (float, int)) and isfinite(value) else None
-        return weather
+        reports = {}
+        for day in report_dates:
+            index = indices.get(day)
+            weather = {}
+            for name, field in WEATHER_KEYS.items():
+                values = daily.get(field)
+                value = values[index] if index is not None and isinstance(values, list) and index < len(values) else None
+                weather[name] = value if isinstance(value, (float, int)) and isfinite(value) else None
+            if index is not None:
+                weather["source"] = "observed" if archive else "forecast"
+            reports[day] = weather
+        return reports

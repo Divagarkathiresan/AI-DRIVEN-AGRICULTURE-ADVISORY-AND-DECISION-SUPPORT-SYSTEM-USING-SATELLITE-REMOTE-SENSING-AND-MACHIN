@@ -1,3 +1,5 @@
+from datetime import date, datetime, time, timedelta, timezone
+from random import Random
 from types import SimpleNamespace
 
 import pytest
@@ -36,7 +38,7 @@ def test_earth_engine_failure_is_logged_and_unavailable(monkeypatch, caplog):
     monkeypatch.setattr(config.ee, "Initialize", initialize)
     monkeypatch.delenv("EE_PROJECT_ID", raising=False)
     for _ in range(2):
-        assert ndvi.generate_ndvi(11, 77, "2026-01-01", area_m2=10000) is None
+        assert ndvi.find_scenes(11, 77, ["2026-01-01"], area_m2=10000) == (None, {})
     # Every request retries, so a brief outage recovers without a restart.
     assert [call["project"] for call in calls] == ["smart-agriculture-ai-503703"] * 2
     assert "Earth Engine initialization failed" in caplog.text
@@ -75,8 +77,10 @@ def test_ee_geometry_is_polygon_or_area_matched_projected_square(monkeypatch):
     assert settings == {"proj": "EPSG:32643", "geodesic": False}
 
 
-def test_ndvi_reduction_keeps_low_clear_pixels_and_builds_both_thumbnails(monkeypatch):
+@pytest.mark.parametrize("missing", [None, "average", "healthy"])
+def test_ndvi_reduction_keeps_low_clear_pixels_and_builds_both_thumbnails(monkeypatch, missing):
     calls = []
+
     class Values:
         def __init__(self, levels):
             self.levels = levels
@@ -107,7 +111,7 @@ def test_ndvi_reduction_keeps_low_clear_pixels_and_builds_both_thumbnails(monkey
 
         def reduceRegion(self, **kwargs):
             assert kwargs["geometry"] == "farm"
-            return {"NDVI": SimpleNamespace(getInfo=lambda: sum(self.levels) / len(self.levels))}
+            return {"NDVI": sum(self.levels) / len(self.levels)}
 
         def visualize(self, **kwargs):
             assert kwargs["palette"]
@@ -137,6 +141,34 @@ def test_ndvi_reduction_keeps_low_clear_pixels_and_builds_both_thumbnails(monkey
             assert kwargs["bands"] == ["B4", "B3", "B2"]
             return SimpleNamespace(getThumbURL=lambda settings: "https://stub.invalid/rgb")
 
+    def get_info(statistics):
+        calls.append("getInfo")
+        if missing:
+            statistics[missing]["NDVI"] = None
+        return statistics
+
+    monkeypatch.setattr(ndvi, "ee", SimpleNamespace(
+        Image=lambda asset: Image(),
+        Reducer=SimpleNamespace(mean=lambda: "mean"),
+        Dictionary=lambda data: SimpleNamespace(getInfo=lambda: get_info(data)),
+    ))
+    result = ndvi.scene_ndvi("farm", "scene")
+    assert calls == ["getInfo"]
+    if missing:
+        assert result is None
+        return
+    data, images = result
+    assert data["average_ndvi"] == pytest.approx(0.7 / 3)
+    assert data["healthy_area"] == pytest.approx(33.33)
+    assert ndvi.thumbnail_url("farm", *images["satellite_image_url"]) == "https://stub.invalid/rgb"
+    assert ndvi.thumbnail_url("farm", *images["ndvi_image_url"]) == "https://stub.invalid/ndvi"
+
+
+def test_candidate_list_uses_original_filters_and_only_resolves_exact_ties_remotely(monkeypatch):
+    calls = []
+    midnight = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    timestamp = int(midnight.timestamp() * 1000)
+
     class Collection:
         def filterBounds(self, roi):
             calls.append(("bounds", roi))
@@ -150,40 +182,88 @@ def test_ndvi_reduction_keeps_low_clear_pixels_and_builds_both_thumbnails(monkey
             calls.append(("filter", predicate))
             return self
 
-        def size(self):
-            return SimpleNamespace(getInfo=lambda: 1)
+        def reduceColumns(self, reducer, columns):
+            calls.append(("columns", reducer, columns))
+            return SimpleNamespace(getInfo=list_scenes)
 
-        def map(self, callback):
-            return self
-
-        def sort(self, key):
-            return self
-
-        def first(self):
-            return Image()
+    def list_scenes():
+        calls.append("list_scenes")
+        return {"list": [
+            ("early", timestamp - 3_600_000), ("late", timestamp + 3_600_000),
+        ]}
 
     monkeypatch.setattr(ndvi, "initialize_gee", lambda: True)
+
     def farm_geometry(*args):
         calls.append(("geometry", *args))
         return "farm"
 
-    monkeypatch.setattr(ndvi, "farm_geometry", farm_geometry)
-    monkeypatch.setattr(ndvi, "ee", SimpleNamespace(
-        Date=lambda value: value, ImageCollection=lambda name: Collection(),
-        Filter=SimpleNamespace(lte=lambda *args: args), Reducer=SimpleNamespace(mean=lambda: "mean"),
-    ))
-    result = ndvi.generate_ndvi(11, 77, "2026-01-01", area_m2=10000)
-    assert calls == [
-        ("geometry", 11, 77, 10000, None), ("bounds", "farm"), ("dates", "2025-12-02", "2026-02-01"),
-        ("filter", ("CLOUDY_PIXEL_PERCENTAGE", 20)),
-    ]
-    assert result["average_ndvi"] == pytest.approx(0.233)
-    assert result["healthy_area"] == pytest.approx(33.33)
-    assert result["satellite_image_url"] == "https://stub.invalid/rgb"
-    assert result["ndvi_image_url"] == "https://stub.invalid/ndvi"
+    def image_collection(name):
+        assert name == "COPERNICUS/S2_SR_HARMONIZED"
+        return Collection()
 
-    def fail_after_initializing(value):
+    def resolve_tie(collection, target):
+        calls.append(("tie", target.isoformat()))
+        return "late"
+
+    def choices(data):
+        calls.append("choices")
+        return data
+
+    monkeypatch.setattr(ndvi, "farm_geometry", farm_geometry)
+    monkeypatch.setattr(ndvi, "_choose_tied_scene", resolve_tie)
+    monkeypatch.setattr(ndvi, "ee", SimpleNamespace(
+        ImageCollection=image_collection,
+        Filter=SimpleNamespace(lte=lambda *args: args), Reducer=SimpleNamespace(toList=lambda size: size),
+        Dictionary=lambda data: SimpleNamespace(getInfo=lambda: choices(data)),
+    ))
+    roi, selected = ndvi.find_scenes(11, 77, ["2026-01-01", "2026-01-02"], area_m2=10000)
+    assert roi == "farm" and selected == {"2026-01-01": "late", "2026-01-02": "late"}
+    assert calls == [
+        ("geometry", 11, 77, 10000, None), ("bounds", "farm"), ("dates", "2025-12-02", "2026-02-02"),
+        ("filter", ("CLOUDY_PIXEL_PERCENTAGE", 20)), ("columns", 2, ["system:index", "system:time_start"]),
+        "list_scenes", ("tie", "2026-01-01"), "choices",
+    ]
+
+    def fail_after_initializing(*args):
         raise RuntimeError("Earth Engine remote error")
 
-    monkeypatch.setattr(ndvi.ee, "Date", fail_after_initializing)
-    assert ndvi.generate_ndvi(11, 77, "2026-01-01", area_m2=10000) is None
+    monkeypatch.setattr(ndvi.ee, "ImageCollection", fail_after_initializing)
+    assert ndvi.find_scenes(11, 77, ["2026-01-01"], area_m2=10000) == (None, {})
+
+
+def test_nearest_scene_candidates_match_the_previous_day_window_and_distance():
+    random = Random(128)
+    initial = date(2026, 1, 1)
+
+    def reference(scenes, target):
+        midnight = datetime.combine(target, time.min, timezone.utc)
+        start = midnight - timedelta(days=30)
+        end = midnight + timedelta(days=31)
+        scores = [
+            (scene, abs((captured - midnight) / timedelta(days=1)))
+            for scene, captured in scenes if start <= captured < end
+        ]
+        scores.sort(key=lambda row: row[1])
+        return [scene for scene, distance in scores if distance == scores[0][1]]
+
+    for _ in range(100):
+        for offset in range(31):
+            target = initial + timedelta(days=offset)
+            midnight = datetime.combine(target, time.min, timezone.utc)
+            offsets = [timedelta(hours=random.randrange(-24 * 60, 24 * 60)) for _ in range(random.randrange(50))]
+            offsets += [
+                timedelta(days=-30), timedelta(days=-30, milliseconds=-1),
+                timedelta(days=31), timedelta(days=31, milliseconds=-1),
+            ]
+            if random.choice([True, False]):
+                offsets += [timedelta(hours=-5, minutes=-30), timedelta(hours=5, minutes=30)] * 2
+            scenes = [(scene, midnight + distance) for scene, distance in enumerate(offsets)]
+            random.shuffle(scenes)
+            encoded = [(scene, round(captured.timestamp() * 1000)) for scene, captured in scenes]
+            assert ndvi.nearest_scenes(encoded, target) == reference(scenes, target)
+
+    assert ndvi.nearest_scenes([], initial) == []
+    midnight = round(datetime.combine(initial, time.min, timezone.utc).timestamp() * 1000)
+    assert ndvi.nearest_scenes([("inside", midnight + 31 * 86_400_000 - 1)], initial) == ["inside"]
+    assert ndvi.nearest_scenes([("outside", midnight + 31 * 86_400_000)], initial) == []

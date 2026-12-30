@@ -4,7 +4,7 @@ import { test } from "node:test";
 // @ts-expect-error Node's TypeScript loader requires the source extension.
 import { getCropLifecycle, getExpectedStageForDay, getHarvestStatus } from "../../constants/cropLifecycle.ts";
 // @ts-expect-error Node's TypeScript loader requires the source extension.
-import { calendarDay, cropDayOnDate, formatCalendarDate, indiaDateString, latestWeatherReport, validateReportRange } from "../farmDates.ts";
+import { calendarDay, cropDayOnDate, formatCalendarDate, indiaDateString, indiaPlantingDate, latestWeatherReport, validateReportRange } from "../farmDates.ts";
 // @ts-expect-error Node's TypeScript loader requires the source extension.
 import { farmSubmissionKey, parseFarmLocation } from "../farmInputs.ts";
 
@@ -17,6 +17,16 @@ test("calendar dates reject overflow and use the same day in every time zone", (
   assert.equal(cropDayOnDate("2026-03-07T00:00:00", "2026-03-09"), 3);
   assert.equal(cropDayOnDate("2026-03-10", "2026-03-09"), null);
   assert.equal(cropDayOnDate(null, "2026-03-09"), null);
+});
+
+test("crop days use the planting instant's India date and keep plain dates unchanged", () => {
+  assert.equal(indiaPlantingDate("2026-12-27"), "2026-12-27");
+  assert.equal(indiaPlantingDate("2026-12-27T19:00:00Z"), "2026-12-28");
+  assert.equal(indiaPlantingDate("2026-12-27T19:00:00"), "2026-12-28");
+  assert.equal(indiaPlantingDate("2026-12-28T00:10:00+08:00"), "2026-12-27");
+  assert.equal(indiaPlantingDate("2026-02-29T19:00:00Z"), null);
+  assert.equal(cropDayOnDate("2026-12-27T19:00:00Z", "2026-12-27"), null);
+  assert.equal(cropDayOnDate("2026-12-27T19:00:00Z", "2026-12-28"), 1);
 });
 
 test("report ranges allow 31 dates and up to 15 days ahead", () => {

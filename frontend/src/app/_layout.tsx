@@ -75,7 +75,7 @@ export default function RootLayout() {
   }
 
   if (!ready) {
-    return <View style={{ flex: 1, justifyContent: "center" }}><ActivityIndicator color="#2E7D32" /></View>;
+    return <View style={{ flex: 1, justifyContent: "center" }}><ActivityIndicator color="#2E7D32" accessibilityLabel="Loading app" /></View>;
   }
 
   return (

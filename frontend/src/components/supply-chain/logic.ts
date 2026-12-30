@@ -1,4 +1,4 @@
-import type { EquipmentAction, EquipmentStatus, OrderRequest, OrderStatus, PriceSuggestionRequest } from "../../services/api/supplyChain.ts";
+import type { EquipmentAction, EquipmentStatus, OrderStatus, PriceSuggestionRequest } from "../../services/api/supplyChain.ts";
 
 export const formatPrice = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format;
 export const formatQuantity = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 }).format;
@@ -18,20 +18,6 @@ export function parseAmount(value: string, places: number) {
   if (!new RegExp(`^\\d+(\\.\\d{1,${places}})?$`).test(trimmed)) return NaN;
   const amount = Number(trimmed);
   return amount <= 1_000_000 ? amount : NaN;
-}
-
-export function localDateValue(date: Date) {
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
-}
-
-export function equipmentDateTime(date: Date) {
-  const offset = -date.getTimezoneOffset();
-  const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0");
-  const minutes = String(Math.abs(offset) % 60).padStart(2, "0");
-  const localTime = String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
-  return `${localDateValue(date)}T${localTime}:${String(date.getSeconds()).padStart(2, "0")}${offset >= 0 ? "+" : "-"}${hours}:${minutes}`;
 }
 
 export function validateEquipmentWindow(start: Date, end: Date, now = Date.now()) {
@@ -115,7 +101,3 @@ export function isListingVersionConflict(status: number | undefined, message: st
   return status === 409 && message === "Listing changed. Reload it before editing.";
 }
 
-export function findOrderReplay(attempts: OrderRequest[], listingId: string, quantity: number, address: string) {
-  return attempts.find((attempt) => attempt.listing_id === listingId
-    && attempt.quantity === quantity && attempt.delivery_address === address);
-}

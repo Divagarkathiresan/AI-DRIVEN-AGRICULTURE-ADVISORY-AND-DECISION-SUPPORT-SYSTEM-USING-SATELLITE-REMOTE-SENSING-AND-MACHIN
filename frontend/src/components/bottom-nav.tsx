@@ -1,7 +1,7 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { router, usePathname } from "expo-router";
-import { Home, Leaf, MessageCircle, Package, Store } from "lucide-react-native";
+import { Home, Leaf, MessageCircle, Package, Store } from "@/components/icons";
 
 import { palette, shadow } from "@/theme/agriculture";
 
@@ -62,7 +62,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   label: {
-    color: palette.caption,
+    color: palette.muted,
     fontSize: 10,
     fontWeight: "700",
   },

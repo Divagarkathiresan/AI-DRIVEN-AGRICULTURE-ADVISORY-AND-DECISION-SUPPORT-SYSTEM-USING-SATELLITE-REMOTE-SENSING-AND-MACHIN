@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell, ChevronDown, ChevronLeft, ChevronRight, Leaf, MapPin, X } from "lucide-react-native";
+import { ArrowLeft, Bell, ChevronDown, ChevronLeft, ChevronRight, Leaf, MapPin, X } from "@/components/icons";
 import { Animated, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, G, Line, Path, Polyline, Rect, Text as SvgText } from "react-native-svg";
 
@@ -21,7 +21,7 @@ import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
 import { formatCropName, getCropLifecycle, getExpectedStageForDay, getHarvestStatus } from "@/constants/cropLifecycle";
 import { formatFarmArea } from "@/utils/farmInputs";
-import { cropDayOnDate, formatCalendarDate, indiaDateString, validateReportRange } from "@/utils/farmDates";
+import { cropDayOnDate, formatCalendarDate, indiaDateString, indiaPlantingDate, validateReportRange } from "@/utils/farmDates";
 import type { AreaUnit, IrrigationReport } from "@/types/domain";
 
 const placeholder = "Unavailable";
@@ -56,11 +56,11 @@ export function FarmDetailsScreen() {
   const addHarvestNotification = useAppStore((state) => state.addHarvestNotification);
   const unreadNotifications = useAppStore((state) => state.notifications.filter((notification) => !notification.read).length);
   const farmCrop = farm?.crop_name;
-  const plantingDate = farm?.planting_date;
+  const plantingDate = indiaPlantingDate(farm?.planting_date);
   const displayedReports = useMemo(() => mergeCurrentReport(dailyReports.data, data), [dailyReports.data, data]);
   const cropDay = cropDayOnDate(plantingDate, todayReportDate);
   const harvestStatus = getHarvestStatus(farmCrop, cropDay);
-  const harvestId = harvestStatus ? `harvest-${farmId}-${plantingDate?.slice(0, 10)}` : null;
+  const harvestId = harvestStatus ? `harvest-${farmId}-${plantingDate}` : null;
   const harvestDay = harvestStatus?.cropDay;
   const cropLabel = formatCropName(farmCrop);
   const lifecycle = getCropLifecycle(farmCrop);
@@ -144,7 +144,7 @@ export function FarmDetailsScreen() {
           {!lifecycle ? (
             <Text style={styles.dailyMuted}>Lifecycle guidance is unavailable for {cropLabel}.</Text>
           ) : cropDay === null ? (
-            <Text style={styles.dailyMuted}>{plantingDate && plantingDate.slice(0, 10) > todayReportDate
+            <Text style={styles.dailyMuted}>{plantingDate && plantingDate > todayReportDate
               ? "The planting date is in the future." : "Planting date unavailable."}</Text>
           ) : (
             <InfoRow label="Crop Stage" value={getExpectedStageForDay(farmCrop, cropDay)?.name || "Post-harvest"} />
@@ -169,6 +169,13 @@ export function FarmDetailsScreen() {
           <AppButton title="Retry today’s report" onPress={() => refetch()} />
         </Card>
       ) : null}
+      {(data?.weather?.source || data?.water_requirement?.is_estimate) && (
+        <Card style={styles.card}>
+          <SectionHeader title="Today’s irrigation report" />
+          {data.weather?.source && <InfoRow label="Weather" value={data.weather.source === "forecast" ? "Forecast" : "Observed"} />}
+          {data.water_requirement?.is_estimate && <Text style={styles.dailyMuted}>General estimate. We have no specific value for this crop.</Text>}
+        </Card>
+      )}
 
       <AnimatedCard delay={360}>
         <CropHealthScoreChart key={farmId} reports={displayedReports} plantingDate={plantingDate} isLoading={dailyReports.isLoading && displayedReports.length === 0} />
@@ -713,6 +720,8 @@ function DetailsSkeleton() {
 
 function CropHealthScoreChart({ reports, plantingDate, isLoading }: { reports: IrrigationReport[]; plantingDate?: string | null; isLoading: boolean }) {
   const [activePoint, setActivePoint] = useState<HealthPoint | null>(null);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const chartScroll = useRef<ScrollView>(null);
   const points = useMemo(
     () =>
       reports
@@ -747,12 +756,13 @@ function CropHealthScoreChart({ reports, plantingDate, isLoading }: { reports: I
     );
   }
 
-  const width = 320;
   const height = 220;
   const padLeft = 42;
-  const padRight = 18;
+  const padRight = 24;
   const padTop = 24;
   const padBottom = 38;
+  const targetSize = 44;
+  const width = Math.max(viewportWidth || 320, padLeft + padRight + (points.length - 1) * targetSize);
   const chartWidth = width - padLeft - padRight;
   const chartHeight = height - padTop - padBottom;
   const xFor = (index: number) => padLeft + (points.length === 1 ? chartWidth / 2 : (index / (points.length - 1)) * chartWidth);
@@ -767,51 +777,56 @@ function CropHealthScoreChart({ reports, plantingDate, isLoading }: { reports: I
         <View style={styles.legendLine} />
         <Text style={styles.legendText}>Crop Health Score</Text>
       </View>
-      <View style={styles.chartWrap}>
-        <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
-          {[0, 50, 100].map((tick) => {
-            const y = yFor(tick);
-            return (
-              <G key={tick}>
-                <Line x1={padLeft} x2={width - padRight} y1={y} y2={y} stroke="#E8EFE5" strokeWidth="1" />
-                <SvgText x={padLeft - 10} y={y + 4} fontSize="10" fill={palette.caption} textAnchor="end">
-                  {tick}
+      <View style={styles.chartWrap} onLayout={({ nativeEvent }) => setViewportWidth(nativeEvent.layout.width - 2)}>
+        <ScrollView ref={chartScroll} horizontal onContentSizeChange={() => chartScroll.current?.scrollToEnd({ animated: false })} scrollEnabled={width > viewportWidth} showsHorizontalScrollIndicator={width > viewportWidth}>
+          <View style={{ width, height }}>
+            <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} pointerEvents="none">
+              {[0, 50, 100].map((tick) => {
+                const y = yFor(tick);
+                return (
+                  <G key={tick}>
+                    <Line x1={padLeft} x2={width - padRight} y1={y} y2={y} stroke="#E8EFE5" strokeWidth="1" />
+                    <SvgText x={padLeft - 10} y={y + 4} fontSize="10" fill={palette.caption} textAnchor="end">
+                      {tick}
+                    </SvgText>
+                  </G>
+                );
+              })}
+              <Line x1={padLeft} x2={padLeft} y1={padTop} y2={height - padBottom} stroke="#DDEBDD" strokeWidth="1.2" />
+              <Line x1={padLeft} x2={width - padRight} y1={height - padBottom} y2={height - padBottom} stroke="#DDEBDD" strokeWidth="1.2" />
+              <Polyline points={polylinePoints} fill="none" stroke={palette.primary} strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+              {points.map((point, index) => {
+                const x = xFor(index);
+                const y = yFor(point.score);
+                return (
+                  <Circle
+                    key={`${point.day}-${point.date}-${index}`}
+                    cx={x}
+                    cy={y}
+                    r="5.5"
+                    fill="#FFFFFF"
+                    stroke={palette.primary}
+                    strokeWidth="3"
+                  />
+                );
+              })}
+              {labelIndexes.map((index) => (
+                <SvgText key={index} x={xFor(index)} y={height - 14} fontSize="10" fill={palette.caption} textAnchor="middle">
+                  {points[index].day === null || points[index].day === undefined ? formatReportDate(points[index].date) : `Day ${points[index].day}`}
                 </SvgText>
-              </G>
-            );
-          })}
-          <Line x1={padLeft} x2={padLeft} y1={padTop} y2={height - padBottom} stroke="#DDEBDD" strokeWidth="1.2" />
-          <Line x1={padLeft} x2={width - padRight} y1={height - padBottom} y2={height - padBottom} stroke="#DDEBDD" strokeWidth="1.2" />
-          <Polyline points={polylinePoints} fill="none" stroke={palette.primary} strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
-          {points.map((point, index) => {
-            const x = xFor(index);
-            const y = yFor(point.score);
-            return (
-              <Circle
-                key={`${point.day}-${point.date}-${index}`}
-                cx={x}
-                cy={y}
-                r="5.5"
-                fill="#FFFFFF"
-                stroke={palette.primary}
-                strokeWidth="3"
-                onPress={() => setActivePoint(point)}
-                {...({
-                  onMouseEnter: () => setActivePoint(point),
-                  onMouseLeave: () => setActivePoint(null),
-                } as Record<string, unknown>)}
-              />
-            );
-          })}
-          {labelIndexes.map((index) => (
-            <SvgText key={index} x={xFor(index)} y={height - 14} fontSize="10" fill={palette.caption} textAnchor="middle">
-              {points[index].day === null || points[index].day === undefined ? formatReportDate(points[index].date) : `Day ${points[index].day}`}
-            </SvgText>
-          ))}
-        </Svg>
-        <Text style={styles.chartYAxisLabel}>Health Score</Text>
+              ))}
+            </Svg>
+            {points.map((point, index) => (
+              <Pressable key={`${point.date}-${index}`} accessibilityRole="button"
+                accessibilityLabel={`${formatReportDate(point.date)}, health score ${formatNumber(point.score, 0)} out of 100`}
+                onPress={() => setActivePoint(point)} onHoverIn={() => setActivePoint(point)} onHoverOut={() => setActivePoint(null)}
+                style={{ position: "absolute", width: targetSize, height: targetSize,
+                  left: xFor(index) - targetSize / 2, top: yFor(point.score) - targetSize / 2 }} />
+            ))}
+          </View>
+        </ScrollView>
         {activePoint ? (
-          <View style={styles.chartTooltip}>
+          <View pointerEvents="none" style={styles.chartTooltip}>
             <Text style={styles.tooltipTitle}>{activePoint.day === null || activePoint.day === undefined ? "Crop day unavailable" : `Day ${activePoint.day}`}</Text>
             <Text style={styles.tooltipText}>{formatNumber(activePoint.score, 0)} health score</Text>
             <Text style={styles.tooltipText}>{formatReportDate(activePoint.date)}</Text>
@@ -1571,17 +1586,6 @@ const styles = StyleSheet.create({
   },
   chartCard: {
     gap: 12,
-  },
-  chartYAxisLabel: {
-    position: "absolute",
-    left: -22,
-    top: 96,
-    width: 90,
-    color: palette.caption,
-    fontSize: 10,
-    fontWeight: "800",
-    textAlign: "center",
-    transform: [{ rotate: "-90deg" }],
   },
   chartWrap: {
     minHeight: 230,

@@ -1,7 +1,7 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { router, useLocalSearchParams, usePathname } from "expo-router";
-import { Bell, CircleUserRound, ClipboardList, Home, Store } from "lucide-react-native";
+import { Bell, CircleUserRound, ClipboardList, Home, Store } from "@/components/icons";
 
 import { palette, shadow } from "@/theme/agriculture";
 
@@ -53,6 +53,6 @@ const styles = StyleSheet.create({
   item: { flex: 1, minWidth: 0, minHeight: 54, alignItems: "center", justifyContent: "center", gap: 4 },
   iconBadge: { width: 30, height: 30, borderRadius: 12, backgroundColor: "rgba(240,244,236,0.58)", alignItems: "center", justifyContent: "center" },
   activeIconBadge: { backgroundColor: "rgba(234,246,231,0.94)" },
-  label: { color: palette.caption, fontSize: 10, fontWeight: "700" },
+  label: { color: palette.muted, fontSize: 10, fontWeight: "700" },
   activeLabel: { color: palette.primary },
 });

@@ -2,9 +2,8 @@ import React, { useRef, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { router, useLocalSearchParams } from "expo-router";
 import { useMutation } from "@tanstack/react-query";
-import { Controller, useForm } from "react-hook-form";
+import { Controller, useForm, useWatch } from "react-hook-form";
 import { StyleSheet, Text, View } from "react-native";
-import { z } from "zod";
 
 import { AppScreen } from "@/components/screen";
 import { Illustration } from "@/components/illustrations";
@@ -13,21 +12,8 @@ import { useToast } from "@/components/toast";
 import { predictCrop } from "@/services/api";
 import { useAppStore } from "@/store/appStore";
 import { palette } from "@/theme/agriculture";
-import type { CropPredictionInput } from "@/types/domain";
-
-const numericField = (min: number, max: number) =>
-  z.preprocess((value) => typeof value === "string" && value.trim() === "" ? undefined : value,
-    z.coerce.number({ error: "Enter a number." }).min(min, `Enter at least ${min}.`).max(max, `Enter at most ${max}.`));
-
-const recommendationSchema = z.object({
-  N: numericField(0, 500),
-  P: numericField(0, 500),
-  K: numericField(0, 500),
-  temperature: numericField(-10, 60),
-  humidity: numericField(0, 100),
-  ph: numericField(0, 14),
-  rainfall: numericField(0, 5000),
-});
+import type { CropPredictionInput, CropPredictionResult } from "@/types/domain";
+import { recommendationMatches, recommendationSchema, type RecommendationForm } from "@/utils/cropRecommendation";
 
 const fields: { key: keyof Omit<CropPredictionInput, "phone">; label: string; unit: string; placeholder: string }[] = [
   { key: "N", label: "Nitrogen", unit: "kg/ha", placeholder: "90" },
@@ -39,28 +25,28 @@ const fields: { key: keyof Omit<CropPredictionInput, "phone">; label: string; un
   { key: "rainfall", label: "Rainfall", unit: "mm", placeholder: "202" },
 ];
 
-type RecommendationForm = z.infer<typeof recommendationSchema>;
-
 export function CropRecommendationScreen() {
   const { from } = useLocalSearchParams<{ from?: string }>();
   const toast = useToast();
   const auth = useAppStore((state) => state.auth);
-  const result = useAppStore((state) => state.predictionResult);
   const setResult = useAppStore((state) => state.setPredictionResult);
   const updateDraft = useAppStore((state) => state.updateFarmDraft);
-  const [submitted, setSubmitted] = useState(false);
+  const [submission, setSubmission] = useState<{ inputs: RecommendationForm; result: CropPredictionResult }>();
+  const result = submission?.result;
   const submitting = useRef(false);
-  const { control, handleSubmit, formState } = useForm<RecommendationForm>({
+  const { control, getValues, handleSubmit, formState } = useForm<RecommendationForm>({
     resolver: zodResolver(recommendationSchema) as never,
     defaultValues: {},
   });
+  const currentInputs = useWatch({ control });
+  const resultIsCurrent = submission !== undefined && recommendationMatches(submission.inputs, currentInputs);
 
   const mutation = useMutation({
     mutationFn: (values: RecommendationForm) =>
       predictCrop({ ...values, phone: auth.phone || undefined }),
-    onSuccess: (data) => {
+    onSuccess: (data, inputs) => {
       if (useAppStore.getState().auth.accessToken === auth.accessToken) {
-        setSubmitted(true);
+        setSubmission({ inputs, result: data });
         setResult(data);
       }
     },
@@ -71,9 +57,9 @@ export function CropRecommendationScreen() {
   const confidence = typeof result?.confidence === "number" ? Math.round(result.confidence * 100) : null;
 
   const accept = () => {
-    if (result?.recommended_crop) {
-      updateDraft({ crop_name: result.recommended_crop });
-    }
+    if (!result?.recommended_crop || !submission || !recommendationMatches(submission.inputs, getValues())) return;
+    if (useAppStore.getState().auth.accessToken !== auth.accessToken) return;
+    updateDraft({ crop_name: result.recommended_crop });
     if (from === "add-farm" && router.canGoBack()) router.back();
     else router.replace("/add-farm");
   };
@@ -135,7 +121,7 @@ export function CropRecommendationScreen() {
           onPress={() => handleSubmit((values) => {
             if (submitting.current) return;
             submitting.current = true;
-            setSubmitted(false);
+            setSubmission(undefined);
             mutation.mutate(values);
           })()}
         />
@@ -148,7 +134,7 @@ export function CropRecommendationScreen() {
         </Card>
       ) : null}
 
-      {submitted && result ? (
+      {resultIsCurrent && result ? (
         <Card style={styles.resultCard}>
           <Illustration name="smart-advisory" height={160} />
           <Text style={styles.resultLabel}>Predicted Crop</Text>

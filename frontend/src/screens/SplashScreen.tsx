@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Redirect, router } from "expo-router";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { ChevronRight, Leaf } from "lucide-react-native";
+import { ChevronRight, Leaf } from "@/components/icons";
 
 import { Illustration } from "@/components/illustrations";
 import { AppButton, BrandMark, Card } from "@/components/ui";

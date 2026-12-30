@@ -23,6 +23,7 @@ function tokenTimes(token: string) {
     const { exp, iat } = JSON.parse(bytes);
     if (typeof exp !== "number" || !Number.isFinite(exp * 1000) || exp <= 0) return null;
     return {
+      expiresAt: exp * 1000,
       duration: typeof iat === "number" && iat > 0 && iat < exp ? (exp - iat) * 1000 : null,
     };
   } catch {
@@ -34,6 +35,11 @@ export function remainingSessionMs(session: AuthSession, now = Date.now()): numb
   const duration = tokenTimes(session.accessToken)?.duration;
   if (duration == null || session.receivedAt === undefined || now < session.receivedAt) return null;
   return duration - (now - session.receivedAt);
+}
+
+export function canRevokeSession(session: AuthSession, now = Date.now()) {
+  const expiry = tokenTimes(session.accessToken)?.expiresAt;
+  return session.isAuthenticated && expiry !== undefined && (remainingSessionMs(session, now) ?? (expiry - now)) > 0;
 }
 
 export function parseAuthSession(value: string, now = Date.now()): AuthSession | null {

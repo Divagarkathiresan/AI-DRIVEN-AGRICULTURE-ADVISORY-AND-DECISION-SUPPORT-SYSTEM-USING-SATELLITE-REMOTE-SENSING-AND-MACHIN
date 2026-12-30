@@ -4,7 +4,7 @@ import { test } from "node:test";
 // @ts-expect-error Node's TypeScript loader requires the source extension.
 import { canRetryRequest, resolveImageUrl, retryAfterSeconds } from "../apiRules.ts";
 // @ts-expect-error Node's TypeScript loader requires the source extension.
-import { parseAuthSession, remainingSessionMs } from "../authSession.ts";
+import { canRevokeSession, parseAuthSession, remainingSessionMs } from "../authSession.ts";
 // @ts-expect-error Node's TypeScript loader requires the source extension.
 import { diseaseImageResize, MAX_DISEASE_IMAGE_BYTES } from "../diseaseImage.ts";
 
@@ -57,10 +57,14 @@ test("stored sessions use the duration from receipt regardless of the device clo
     assert.deepEqual(parseAuthSession(stored, receivedAt + 599_999), session);
     assert.equal(parseAuthSession(stored, receivedAt + 600_000), null);
     assert.equal(remainingSessionMs(session, receivedAt - 1), null);
+    assert.equal(canRevokeSession(session, receivedAt + 599_999), true);
+    assert.equal(canRevokeSession(session, receivedAt + 600_000), false);
   }
 
   assert.deepEqual(parseAuthSession(JSON.stringify(identity), 3_000_000_000_000), identity);
   assert.equal(remainingSessionMs(identity, 3_000_000_000_000), null);
+  assert.equal(canRevokeSession(identity, 3_000_000_000_000), false);
+  assert.equal(canRevokeSession(identity, 2_000_000_000_000), true);
   assert.equal(parseAuthSession(JSON.stringify({ ...identity, role: "other" }), 0), null);
   assert.equal(parseAuthSession(JSON.stringify({ ...identity, receivedAt: "yesterday" }), 0), null);
   assert.equal(parseAuthSession(JSON.stringify({ ...identity, accessToken: "invalid" }), 0), null);

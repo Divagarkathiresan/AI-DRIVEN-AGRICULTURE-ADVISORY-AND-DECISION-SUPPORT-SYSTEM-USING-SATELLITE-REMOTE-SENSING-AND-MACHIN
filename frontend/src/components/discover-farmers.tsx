@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search, UserRound, UserRoundPlus } from "lucide-react-native";
+import { Search, UserRound, UserRoundPlus } from "@/components/icons";
 import { ApiError, apiClient } from "@/services/api/client";
 import { palette } from "@/theme/agriculture";
 import { AppButton, RefreshNote } from "@/components/ui";

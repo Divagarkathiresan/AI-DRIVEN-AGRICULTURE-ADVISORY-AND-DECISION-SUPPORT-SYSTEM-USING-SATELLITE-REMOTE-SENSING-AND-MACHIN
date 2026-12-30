@@ -59,7 +59,10 @@ export async function sendOtpToPhone(payload: { phone: string; role: AccountRole
 type AccountIdentity = { userId: string; phone: string; name: string; role: AccountRole };
 
 export const fetchCurrentAccount = async () =>
-  (await apiClient.get<AccountIdentity>("/auth/me")).data;
+  (await apiClient.get<AccountIdentity & { discovery_enabled: boolean }>("/auth/me")).data;
+
+export const updateFarmerDiscovery = async (enabled: boolean) =>
+  (await apiClient.patch<{ discovery_enabled: boolean }>("/auth/discovery", { enabled })).data;
 
 export const verifyOtpWithBackend = async (payload: { phone: string; otp: string; name?: string; role?: AccountRole }) => {
   const { data } = await apiClient.post<AccountIdentity & { access_token: string }>("/auth/verify-otp", payload);

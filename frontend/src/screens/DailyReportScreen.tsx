@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
-import { ArrowLeft, CalendarDays, CloudRain, Droplets, Gauge, Satellite, Sprout, Thermometer, Timer, Wind } from "lucide-react-native";
+import { ArrowLeft, CalendarDays, CloudRain, Droplets, Gauge, Satellite, Sprout, Thermometer, Timer, Wind } from "@/components/icons";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { AppScreen } from "@/components/screen";
@@ -12,7 +12,7 @@ import { backendImageUrl } from "@/services/api/client";
 import { palette } from "@/theme/agriculture";
 import type { IrrigationReport } from "@/types/domain";
 import { formatFarmArea } from "@/utils/farmInputs";
-import { cropDayOnDate, formatCalendarDate, validateReportRange } from "@/utils/farmDates";
+import { cropDayOnDate, formatCalendarDate, indiaPlantingDate, validateReportRange } from "@/utils/farmDates";
 
 const placeholder = "Unavailable";
 
@@ -80,11 +80,12 @@ export function DailyReportScreen() {
   }
 
   const cropName = farm.crop_name || report.crop_name;
-  const cropDay = cropDayOnDate(farm.planting_date, report.report_date);
+  const plantingDate = indiaPlantingDate(farm.planting_date);
+  const cropDay = cropDayOnDate(plantingDate, report.report_date);
   const lifecycle = getCropLifecycle(cropName);
   const expectedStage = getExpectedStageForDay(cropName, cropDay);
   const stageName = !lifecycle ? `Lifecycle guidance is unavailable for ${cropName || "this crop"}.`
-    : cropDay === null ? (farm.planting_date && farm.planting_date.slice(0, 10) > report.report_date
+    : cropDay === null ? (plantingDate && plantingDate > report.report_date
       ? "Report date precedes planting." : "Planting date unavailable.")
     : expectedStage?.name ?? "Post-harvest";
   const ndviUrl = backendImageUrl(report.satellite?.ndvi_image_url);
@@ -110,11 +111,11 @@ export function DailyReportScreen() {
       <RecommendationCard report={report} />
 
       <Card style={styles.card}>
-        <SectionHeader title="Weather" />
+        <SectionHeader title="Weather" caption={report.weather?.source === "forecast" ? "Forecast" : report.weather?.source === "observed" ? "Observed" : undefined} />
         <View style={styles.grid}>
           <Metric icon={<Thermometer size={18} color={palette.danger} />} label="Temperature" value={formatUnit(report.weather?.temperature, "°C", false)} />
           <Metric icon={<Droplets size={18} color="#1E88E5" />} label="Humidity" value={formatUnit(report.weather?.humidity, "%", false)} />
-          <Metric icon={<CloudRain size={18} color="#4569B0" />} label="Rainfall" value={formatUnit(report.weather?.rainfall, "mm")} />
+          <Metric icon={<CloudRain size={18} color="#4569B0" />} label={report.weather?.source === "forecast" ? "Expected rainfall" : "Rainfall"} value={formatUnit(report.weather?.rainfall, "mm")} />
           <Metric icon={<Wind size={18} color={palette.muted} />} label="Wind Speed" value={formatUnit(report.weather?.wind_speed, "km/h")} />
           <Metric icon={<CloudRain size={18} color={palette.primary} />} label="Rain Probability" value={formatUnit(report.weather?.rain_probability, "%", false)} />
         </View>
@@ -128,11 +129,12 @@ export function DailyReportScreen() {
 
       <Card style={styles.card}>
         <SectionHeader title="Water Requirement" />
+        {report.water_requirement?.is_estimate && <Text style={styles.bodyText}>General estimate. We have no specific value for this crop.</Text>}
         <View style={styles.grid}>
           <Metric label="Crop" value={report.water_requirement?.crop || cropName || placeholder} />
           <Metric label="Farm Area" value={formatArea(report.water_requirement?.farm_area, report.water_requirement?.unit)} />
           <Metric label="Water Requirement" value={formatUnit(report.water_requirement?.water_requirement_mm_per_day, "mm/day")} />
-          <Metric label="Water Required" value={formatLiters(report.water_requirement?.water_required_liters)} />
+          <Metric label="Normal daily water need" value={formatLiters(report.water_requirement?.water_required_liters)} />
         </View>
       </Card>
 
@@ -175,6 +177,8 @@ function RecommendationCard({ report }: { report: IrrigationReport }) {
   const status = report.recommendation?.irrigation_status || placeholder;
   const available = status.toLowerCase() !== "unavailable";
   const color = available ? getStatusColor(status) : palette.muted;
+  const bestTime = report.recommendation?.best_irrigation_time;
+  const wateringDeferred = /no irrigation|postpone|delay/i.test(status);
   return (
     <Card style={[styles.recommendationCard, { borderColor: color, backgroundColor: `${color}14` }]}>
       <View style={styles.recommendationTop}>
@@ -186,9 +190,9 @@ function RecommendationCard({ report }: { report: IrrigationReport }) {
         <>
           <Text style={styles.bodyText}>{report.recommendation?.recommendation || placeholder}</Text>
           <View style={styles.grid}>
-            <Metric icon={<Timer size={18} color={color} />} label="Best Time" value={report.recommendation?.best_irrigation_time || placeholder} />
+            {bestTime && !wateringDeferred && <Metric icon={<Timer size={18} color={color} />} label="Best Time" value={bestTime} />}
             <Metric label="Soil Moisture" value={`${report.recommendation?.soil_moisture_level || placeholder} · ${formatNumber(report.recommendation?.soil_moisture_score, 0)}`} />
-            <Metric label="Estimated Water Required" value={formatLiters(report.recommendation?.estimated_water_required_liters)} />
+            <Metric label="Water to apply now" value={formatLiters(wateringDeferred ? 0 : report.recommendation?.estimated_water_required_liters)} />
             <Metric label="Estimated Water Saved" value={formatLiters(report.recommendation?.estimated_water_saved_liters)} />
           </View>
         </>
@@ -208,7 +212,7 @@ function ImageCard({ title, url, placeholderText }: { title: string; url?: strin
       <SectionHeader title={title} />
       {url && !failed ? (
         <ScrollView maximumZoomScale={3} minimumZoomScale={1} style={styles.imageZoom} contentContainerStyle={styles.imageZoomContent}>
-          <Image source={{ uri: url }} accessibilityLabel={title} style={styles.reportImage} contentFit="cover" cachePolicy="none" onError={() => setFailed(true)} />
+          <Image source={url} accessible accessibilityLabel={title} style={styles.reportImage} contentFit="cover" cachePolicy="none" onError={() => setFailed(true)} />
         </ScrollView>
       ) : (
         <View style={styles.imagePlaceholder}>
@@ -248,7 +252,7 @@ function ProgressMetric({ label, value }: { label: string; value?: number | null
 
 function DailySkeleton() {
   return (
-    <View style={styles.skeletonStack}>
+    <View style={styles.skeletonStack} accessible accessibilityRole="progressbar" accessibilityLabel="Loading daily irrigation report">
       {[0, 1, 2, 3].map((item) => (
         <Card key={item} style={styles.card}>
           <View style={[styles.skeleton, styles.skeletonTitle]} />

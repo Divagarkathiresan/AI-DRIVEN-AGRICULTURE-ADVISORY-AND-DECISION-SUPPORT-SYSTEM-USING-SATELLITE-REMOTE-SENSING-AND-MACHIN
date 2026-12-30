@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useIsFocused } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BellRing, Sprout } from "lucide-react-native";
+import { BellRing, Sprout } from "@/components/icons";
 import { StyleSheet, Text, View } from "react-native";
 
 import { AppScreen } from "@/components/screen";
@@ -31,10 +31,11 @@ export function NotificationsScreen() {
     mutationFn: ({ ids }: { page: number; ids: string[] }) => markOrderNotificationsRead(ids),
     onSuccess: (_, { ids }) => {
       const readIds = new Set(ids);
-      queryClient.setQueriesData<{ items: OrderNotification[]; has_more: boolean }>({ queryKey: notificationsPrefix }, (current) => current && ({
+      queryClient.setQueriesData<{ items: OrderNotification[]; has_more: boolean; unread_count: number }>({ queryKey: notificationsPrefix }, (current) => current && ({
         ...current,
         items: current.items.map((notification) => readIds.has(notification.id) ? { ...notification, read: true } : notification),
       }));
+      return queryClient.invalidateQueries({ queryKey: notificationsPrefix });
     },
   });
   const clearAll = useMutation({
@@ -53,7 +54,7 @@ export function NotificationsScreen() {
       if (!cleared) return;
       clearNotifications();
       setPage(1);
-      queryClient.setQueriesData({ queryKey: notificationsPrefix }, { items: [], has_more: false });
+      queryClient.setQueriesData({ queryKey: notificationsPrefix }, { items: [], has_more: false, unread_count: 0 });
       void queryClient.invalidateQueries({ queryKey: notificationsPrefix });
     },
     onError: (error) => toast.show(error.message, "error"),

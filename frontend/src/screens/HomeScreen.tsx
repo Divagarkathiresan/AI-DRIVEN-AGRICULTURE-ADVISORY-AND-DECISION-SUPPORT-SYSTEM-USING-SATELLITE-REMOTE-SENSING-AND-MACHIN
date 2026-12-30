@@ -1,8 +1,8 @@
 import React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { router } from "expo-router";
+import { router, useIsFocused } from "expo-router";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
-import { CloudSun, Leaf, Package, MessageCircle, Plus, Store, TestTube2, UserRound } from "lucide-react-native";
+import { CloudSun, Leaf, Package, MessageCircle, Plus, Store, TestTube2, UserRound } from "@/components/icons";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, RefreshNote, SectionHeader } from "@/components/ui";
@@ -15,6 +15,7 @@ import { formatCalendarDate, latestWeatherReport } from "@/utils/farmDates";
 
 export function HomeScreen() {
   const auth = useAppStore((state) => state.auth);
+  const focused = useIsFocused();
   const account = useFarmerAccount();
   const farms = useFarmerFarms();
   const selectedFarm = useAppStore((state) => state.selectedFarm);
@@ -24,7 +25,10 @@ export function HomeScreen() {
   const reports = useFarmReports(currentFarmId);
   const weatherReport = latestWeatherReport(reports.data);
   const weather = weatherReport?.weather;
-  const unreadChats = useQuery({ queryKey: ["chat-unread", auth.userId], queryFn: fetchChatUnreadCount, refetchInterval: 10000 });
+  const unreadChats = useQuery({
+    queryKey: ["chat-unread", auth.userId], queryFn: fetchChatUnreadCount,
+    enabled: focused, staleTime: 0, refetchInterval: 10000,
+  });
   const unreadCount = unreadChats.data;
 
   return (

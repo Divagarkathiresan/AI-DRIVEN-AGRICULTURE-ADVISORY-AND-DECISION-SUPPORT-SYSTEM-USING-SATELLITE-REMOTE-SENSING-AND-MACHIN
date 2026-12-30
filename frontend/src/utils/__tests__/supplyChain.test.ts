@@ -7,7 +7,8 @@ import type { ChatMessage } from "../../services/api/chat";
 
 const load = createRequire(import.meta.url);
 const { chatLocationUrl, mergeChatMessages, refreshChatPage } = load("../chatMessages.ts") as typeof import("../chatMessages");
-const { findOrderReplay, isListingVersionConflict, listingUnitOptions } = load("../../components/supply-chain/logic.ts") as typeof import("../../components/supply-chain/logic");
+const { isListingVersionConflict, listingUnitOptions } = load("../../components/supply-chain/logic.ts") as typeof import("../../components/supply-chain/logic");
+const { findOrderReplay } = load("../orderAttempts.ts") as typeof import("../orderAttempts");
 const { decodedPhotoBytes } = load("../photoSize.ts") as typeof import("../photoSize");
 const { newSubmissionId } = load("../submissionId.ts") as typeof import("../submissionId");
 
@@ -59,6 +60,32 @@ test("a newest chat page replaces a disconnected cache and uses its pagination f
   assert.equal(refreshChatPage(cache, disconnected), disconnected);
   assert.deepEqual(refreshChatPage(cache, { messages: [], has_more: false }), { messages: [], has_more: false });
   assert.deepEqual(refreshChatPage({ messages: [b], has_more: true }, cache), cache);
+});
+
+test("merged chat pages keep the latest unread and group membership counts", () => {
+  const [a, b] = ["a", "b"].map((id, index): ChatMessage => ({
+    id, sender_id: "sender", sender_name: "Farmer", created_at: `2026-12-27T09:00:0${index}Z`,
+  }));
+  const old = { messages: [a, b], has_more: false, unread_count: 0, member_count: 2 };
+  const incoming = { messages: [b], has_more: true, unread_count: 3, member_count: 1 };
+  assert.deepEqual(refreshChatPage(old, incoming), { ...old, unread_count: 3, member_count: 1 });
+});
+
+test("chat polls preserve earlier pages and refresh signed URLs for the same newest IDs", async () => {
+  const { replaceEqualDeep } = await import("@tanstack/react-query");
+  const [older, newest] = ["older", "newest"].map((id, index): ChatMessage => ({
+    id, sender_id: "sender", sender_name: "Farmer",
+    created_at: `2026-12-27T09:00:0${index}Z`,
+    media: { url: `/media/${id}?hour=1`, mime_type: "image/jpeg", file_name: "farm.jpg" },
+  }));
+  const cachedPage = { messages: [older, newest], has_more: false };
+  const samePage = refreshChatPage(cachedPage, { messages: [{ ...newest }], has_more: true });
+  assert.equal(replaceEqualDeep(cachedPage, samePage), cachedPage);
+
+  const refreshed = { ...newest, media: { ...newest.media!, url: "/media/newest?hour=2" } };
+  const updatedPage = refreshChatPage(cachedPage, { messages: [refreshed], has_more: true });
+  assert.deepEqual(updatedPage, { messages: [older, refreshed], has_more: false });
+  assert.equal(updatedPage.messages[0], older);
 });
 
 test("listing unit options preserve existing units and only a version conflict closes the editor", () => {

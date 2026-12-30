@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { AppState, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewStyle } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewStyle } from "react-native";
+import { FlashList, type FlashListRef } from "@shopify/flash-list";
+import { Image } from "expo-image";
 import { useIsFocused } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Location from "expo-location";
-import { ArrowLeft, Check, ImagePlus, MapPin, MessageCircle, Plus, Send, Users, X } from "lucide-react-native";
+import { ArrowLeft, Check, ImagePlus, MapPin, MessageCircle, Plus, Send, Users, X } from "@/components/icons";
 
 import { AppScreen } from "@/components/screen";
 import { DiscoverFarmers } from "@/components/discover-farmers";
@@ -12,7 +14,7 @@ import { useToast } from "@/components/toast";
 import { formatTime } from "@/components/supply-chain/logic";
 import {
   createDirectConversation, createGroupConversation, fetchChatFarmers, fetchChatMessages, fetchConversations, leaveGroupConversation, sendChatMessage,
-  type ChatConversation, type ChatFarmer, type ChatMessagePage, type ChatMessagePayload,
+  type ChatConversation, type ChatFarmer, type ChatMessage, type ChatMessagePage, type ChatMessagePayload,
 } from "@/services/api/chat";
 import { ApiError, backendImageUrl } from "@/services/api/client";
 import { confirmAction } from "@/utils/confirm";
@@ -31,6 +33,8 @@ const conversationKey = (userId: string) => ["conversations", userId];
 const messagesKey = (userId: string, conversationId: string) => ["chat-messages", userId, conversationId];
 
 const disableBrowserScrollAnchoring: ViewStyle & { overflowAnchor: string } = { overflowAnchor: "none" };
+const threadScrollPosition = { autoscrollToBottomThreshold: 0.1, animateAutoScrollToBottom: false };
+const messageKey = (message: ChatMessage) => message.id;
 
 type SendAttempt = { conversationId: string; payload: ChatMessagePayload };
 type FailedMessage = { payload: ChatMessagePayload; error: string };
@@ -43,6 +47,7 @@ export function ConversationsScreen() {
   const [foreground, setForeground] = useState(() => (AppState.currentState ?? "active") === "active");
   const active = focused && foreground;
   const [selected, setSelected] = useState<ChatConversation | null>(null);
+  const [lastSent, setLastSent] = useState<{ conversationId: string; messageId: string }>();
   const [showDiscover, setShowDiscover] = useState(false);
   const selectedId = selected?.id ?? "";
   const draft = useAppStore((state) => state.chatDrafts[selectedId] ?? "");
@@ -52,6 +57,7 @@ export function ConversationsScreen() {
   const [failedAttachments, setFailedAttachments] = useState<Partial<Record<string, FailedMessage>>>({});
   const [preparing, setPreparing] = useState(false);
   const sendLocked = useRef(false);
+  const createLocked = useRef(false);
   const [showNew, setShowNew] = useState(false);
   const [groupMode, setGroupMode] = useState(false);
   const [groupName, setGroupName] = useState("");
@@ -69,8 +75,11 @@ export function ConversationsScreen() {
   });
   const openConversation = (conversation: ChatConversation) => {
     setSelected(conversation);
-    void queryClient.invalidateQueries({ queryKey: conversationKey(userId) });
   };
+  const updateMemberCount = useCallback((id: string, memberCount: number) => {
+    setSelected((current) => current?.id === id && current.member_count !== memberCount
+      ? { ...current, member_count: memberCount } : current);
+  }, []);
   const createConversation = useMutation({
     mutationFn: () => groupMode ? createGroupConversation(groupName, selectedFarmerIds) : createDirectConversation(selectedFarmerIds[0]),
     onSuccess: (conversation) => {
@@ -79,6 +88,7 @@ export function ConversationsScreen() {
       setGroupName("");
       openConversation(conversation);
     },
+    onSettled: () => { createLocked.current = false; },
   });
   const openDirectConversation = useMutation({
     mutationFn: createDirectConversation,
@@ -111,8 +121,14 @@ export function ConversationsScreen() {
     onError: (error) => toast.show(error.message, "error"),
   });
   const send = useMutation({
-    mutationFn: ({ conversationId, payload }: SendAttempt) => sendChatMessage(conversationId, payload),
-    onSuccess: (_, { conversationId, payload }) => {
+    mutationFn: ({ conversationId, payload }: SendAttempt) => {
+      const current = queryClient.getQueryData<ChatMessagePage>(messagesKey(userId, conversationId));
+      if (selected?.id === conversationId && selected.kind === "group" && (current?.member_count ?? selected.member_count) <= 1) {
+        throw new Error("You are the only farmer left in this group.");
+      }
+      return sendChatMessage(conversationId, payload);
+    },
+    onSuccess: (message, { conversationId, payload }) => {
       const state = useAppStore.getState();
       if (state.auth.accessToken !== accessToken) return;
       if (payload.text) {
@@ -121,6 +137,7 @@ export function ConversationsScreen() {
       } else {
         setFailedAttachments((current) => ({ ...current, [conversationId]: undefined }));
       }
+      setLastSent({ conversationId, messageId: message.id });
       void queryClient.invalidateQueries({ queryKey: messagesKey(userId, conversationId) });
       void queryClient.invalidateQueries({ queryKey: conversationKey(userId) });
     },
@@ -184,7 +201,9 @@ export function ConversationsScreen() {
     const id = selected.id;
     const failed = failedText ?? failedAttachments[id];
     const busy = send.isPending || preparing || leave.isPending;
-    const sendDisabled = busy || !!failed || !draft.trim();
+    const alone = selected.kind === "group" && selected.member_count <= 1;
+    const attachmentsDisabled = busy || alone || !!failed;
+    const sendDisabled = attachmentsDisabled || !draft.trim();
     return (
       <AppScreen scroll={false} avoidKeyboard showBack={false}>
         <View style={styles.chatHeader}>
@@ -194,17 +213,18 @@ export function ConversationsScreen() {
           <ConversationAvatar conversation={selected} />
           <View style={styles.headerTitle}>
             <Text numberOfLines={1} style={styles.chatTitle}>{selected.name}</Text>
-            <Text style={styles.memberText}>{selected.kind === "group" ? `${selected.member_count} farmers` : "Private conversation"}</Text>
+            <Text style={styles.memberText}>{alone ? "You are the only farmer left" : selected.kind === "group" ? `${selected.member_count} farmers` : "Private conversation"}</Text>
           </View>
           {selected.kind === "group" && <AppButton title="Leave group" variant="ghost" loading={leave.isPending}
             disabled={send.isPending || preparing} onPress={() => leave.mutate(selected)} />}
         </View>
-        <ConversationMessages key={id} conversation={selected} userId={userId} active={active} />
+        <ConversationMessages key={id} conversation={selected} userId={userId} active={active}
+          onMemberCount={updateMemberCount} lastSentId={lastSent?.conversationId === id ? lastSent.messageId : undefined} />
         {failed && (
           <View>
             <Text accessibilityRole="alert" style={styles.issue}>Message could not be sent. {failed.error}</Text>
             <View style={styles.failureActions}>
-              <AppButton title="Retry message" variant="secondary" loading={busy} onPress={() => sendMessage(id, failed.payload)} />
+              <AppButton title="Retry message" variant="secondary" loading={busy} disabled={alone} onPress={() => sendMessage(id, failed.payload)} />
               <AppButton title="Dismiss" variant="ghost" disabled={busy} onPress={() => {
                 if (failedText) setFailedChatText(id);
                 else setFailedAttachments((current) => ({ ...current, [id]: undefined }));
@@ -213,14 +233,14 @@ export function ConversationsScreen() {
           </View>
         )}
         <View style={styles.composer}>
-          <Pressable style={styles.attach} onPress={() => openPicker(id)} aria-disabled={busy || !!failed} disabled={busy || !!failed} accessibilityRole="button" accessibilityLabel="Share photo">
+          <Pressable style={styles.attach} onPress={() => openPicker(id)} aria-disabled={attachmentsDisabled} disabled={attachmentsDisabled} accessibilityRole="button" accessibilityLabel="Share photo">
             <ImagePlus size={21} color={palette.primary} />
           </Pressable>
-          <Pressable style={styles.attach} onPress={() => shareLocation(id)} aria-disabled={busy || !!failed} disabled={busy || !!failed} accessibilityRole="button" accessibilityLabel="Share current location">
+          <Pressable style={styles.attach} onPress={() => shareLocation(id)} aria-disabled={attachmentsDisabled} disabled={attachmentsDisabled} accessibilityRole="button" accessibilityLabel="Share current location">
             <MapPin size={21} color={palette.primary} />
           </Pressable>
           <TextInput style={styles.messageInput} value={draft} onChangeText={(text) => setChatDraft(id, text)}
-            accessibilityLabel="Message" placeholder="Message" multiline maxLength={4000} />
+            accessibilityLabel="Message" placeholder="Message" editable={!alone} multiline maxLength={4000} />
           <Pressable style={[styles.send, sendDisabled && styles.disabled]} disabled={sendDisabled}
             onPress={() => sendMessage(id, { text: draft.trim(), client_id: newSubmissionId("chat") })}
             accessibilityRole="button" accessibilityLabel="Send message" aria-disabled={sendDisabled} aria-busy={busy}>
@@ -282,7 +302,11 @@ export function ConversationsScreen() {
         error={farmers.isLoadingError ? farmers.error.message : undefined} refreshError={farmers.isRefetchError} onRetry={() => farmers.refetch()} selectedIds={selectedFarmerIds}
         onToggle={(id) => setSelectedFarmerIds((current) => current.includes(id) ? current.filter((value) => value !== id) : groupMode ? [...current, id] : [id])}
         onClose={() => { setShowNew(false); setSelectedFarmerIds([]); createConversation.reset(); }}
-        onCreate={() => createConversation.mutate()} busy={createConversation.isPending} createError={createConversation.error?.message} />
+        onCreate={() => {
+          if (createLocked.current) return;
+          createLocked.current = true;
+          createConversation.mutate();
+        }} busy={createConversation.isPending} createError={createConversation.error?.message} />
     </AppScreen>
   );
 }
@@ -295,12 +319,29 @@ function ConversationAvatar({ conversation }: { conversation: ChatConversation }
   );
 }
 
-function ConversationMessages({ conversation, active, userId }: { conversation: ChatConversation; active: boolean; userId: string }) {
+function ConversationMessages({ conversation, active, userId, lastSentId, onMemberCount }: {
+  conversation: ChatConversation; active: boolean; userId: string; lastSentId?: string;
+  onMemberCount: (id: string, memberCount: number) => void;
+}) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const queryKey = messagesKey(userId, conversation.id);
-  const thread = useRef<ScrollView>(null);
-  const scroll = useRef({ height: 0, offset: 0, nearBottom: true, beforePrepend: null as { height: number; offset: number } | null });
+  const thread = useRef<FlashListRef<ChatMessage>>(null);
+  const dimensions = useRef({ offset: 0, viewport: 0, content: 0 });
+  const bottom = useRef(false);
+  const acknowledge = useRef(false);
+  const [atBottom, setAtBottom] = useState(false);
+  const [lastSeenId, setLastSeenId] = useState<string>();
+  const lastScrolledTo = useRef<string>(undefined);
+  const updateBottom = (change: Partial<typeof dimensions.current>) => {
+    Object.assign(dimensions.current, change);
+    const { offset, viewport, content } = dimensions.current;
+    const next = viewport > 0 && content > 0 && content - (offset + viewport) <= 24;
+    if (next !== bottom.current) {
+      bottom.current = next;
+      setAtBottom(next);
+    }
+  };
   const refreshUnread = () => {
     void queryClient.invalidateQueries({ queryKey: conversationKey(userId) });
     void queryClient.invalidateQueries({ queryKey: ["chat-unread", userId] });
@@ -309,29 +350,51 @@ function ConversationMessages({ conversation, active, userId }: { conversation: 
   const earlier = useMutation({
     mutationFn: async (before: string) => {
       await queryClient.cancelQueries({ queryKey, exact: true });
-      return fetchChatMessages(conversation.id, before);
+      return fetchChatMessages(conversation.id, { before, markRead: true });
     },
     onSuccess: (page) => {
       if (useAppStore.getState().auth.accessToken !== accessToken) return;
-      if (page.messages.length) {
-        scroll.current.beforePrepend = { height: scroll.current.height, offset: scroll.current.offset };
-      }
       queryClient.setQueryData<ChatMessagePage>(queryKey, (current) =>
-        current && { messages: mergeChatMessages(current.messages, page.messages), has_more: page.has_more });
+        current && { ...page, messages: mergeChatMessages(current.messages, page.messages) });
       refreshUnread();
     },
   });
   const messages = useQuery({
     queryKey,
     queryFn: async ({ signal }) => {
-      const page = await fetchChatMessages(conversation.id, undefined, signal);
+      const markRead = acknowledge.current && active && bottom.current && (AppState.currentState ?? "active") === "active";
+      acknowledge.current = false;
+      const page = await fetchChatMessages(conversation.id, { markRead, signal });
       const current = queryClient.getQueryData<ChatMessagePage>(queryKey);
-      refreshUnread();
+      if (markRead) setLastSeenId(page.messages.at(-1)?.id);
+      if (markRead || current?.unread_count !== page.unread_count) refreshUnread();
       return refreshChatPage(current, page);
     },
     enabled: active && !earlier.isPending,
-    refetchInterval: 5000, refetchOnMount: "always",
+    refetchInterval: 5000, staleTime: 0,
   });
+  const items = messages.data?.messages;
+  const memberCount = messages.data?.member_count;
+  const unreadCount = messages.data?.unread_count ?? 0;
+  const newestId = items?.at(-1)?.id;
+  const refetch = messages.refetch;
+  useEffect(() => {
+    if (memberCount !== undefined) onMemberCount(conversation.id, memberCount);
+  }, [conversation.id, memberCount, onMemberCount]);
+  useEffect(() => {
+    if (active && atBottom && unreadCount > 0 && newestId && newestId !== lastSeenId && !earlier.isPending) {
+      acknowledge.current = true;
+      void refetch({ cancelRefetch: false });
+    }
+  }, [active, atBottom, earlier.isPending, lastSeenId, newestId, refetch, unreadCount]);
+  useEffect(() => {
+    if (!lastSentId || lastSentId === lastScrolledTo.current || !items?.some((item) => item.id === lastSentId)) return;
+    const frame = requestAnimationFrame(() => {
+      lastScrolledTo.current = lastSentId;
+      void thread.current?.scrollToEnd({ animated: false });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [items, lastSentId]);
 
   const openLocation = async (latitude: number, longitude: number) => {
     const url = chatLocationUrl(latitude, longitude);
@@ -345,32 +408,9 @@ function ConversationMessages({ conversation, active, userId }: { conversation: 
       toast.show("Unable to open the shared location.", "error");
     }
   };
-  const firstMessage = messages.data?.messages[0];
-  return (
-    <ScrollView
-      ref={thread}
-      style={[styles.thread, Platform.OS === "web" && disableBrowserScrollAnchoring]}
-      contentContainerStyle={styles.messages}
-      showsVerticalScrollIndicator={false}
-      keyboardShouldPersistTaps="handled"
-      scrollEventThrottle={16}
-      onScroll={({ nativeEvent }) => {
-        const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
-        scroll.current.offset = contentOffset.y;
-        scroll.current.nearBottom = contentSize.height - layoutMeasurement.height - contentOffset.y < 64;
-      }}
-      onContentSizeChange={(_, height) => {
-        const state = scroll.current;
-        state.height = height;
-        if (state.beforePrepend) {
-          const previous = state.beforePrepend;
-          state.beforePrepend = null;
-          thread.current?.scrollTo({ y: previous.offset + height - previous.height, animated: false });
-        } else if (state.nearBottom) {
-          thread.current?.scrollToEnd({ animated: false });
-        }
-      }}
-    >
+  const firstMessage = items?.[0];
+  const header = (
+    <View style={styles.threadHeader}>
       {messages.isPending && <Text style={styles.empty}>Loading messages…</Text>}
       {messages.isRefetchError && <RefreshNote>Could not refresh messages.</RefreshNote>}
       {messages.isLoadingError && (
@@ -393,32 +433,70 @@ function ConversationMessages({ conversation, active, userId }: { conversation: 
             onPress={() => earlier.mutate(firstMessage.id)} />
         </View>
       )}
-      {messages.data?.messages.map((message) => {
-        const mine = message.sender_id === userId;
-        const location = message.location;
-        return (
-          <View key={message.id} style={[styles.messageRow, mine ? styles.mineRow : styles.theirRow]}>
-            <View style={[styles.bubble, mine ? styles.mineBubble : styles.theirBubble]}>
-              {!mine && conversation.kind === "group" && <Text style={styles.senderName}>{message.sender_name}</Text>}
-              {message.text && <Text style={styles.messageText}>{message.text}</Text>}
-              {message.media && <Image source={{ uri: backendImageUrl(message.media.url) }} style={styles.media} resizeMode="cover" accessibilityLabel="Shared photo" />}
-              {location && (
-                <Pressable style={styles.locationCard} accessibilityRole="link" accessibilityLabel={location.label || "Open shared location"}
-                  onPress={() => openLocation(location.latitude, location.longitude)}>
-                  <MapPin size={19} color={palette.primary} />
-                  <View>
-                    <Text style={styles.locationTitle}>{location.label || "Shared location"}</Text>
-                    <Text style={styles.locationMeta}>{location.latitude.toFixed(5)}, {location.longitude.toFixed(5)}</Text>
-                  </View>
-                </Pressable>
-              )}
-              <View style={styles.timeRow}><Text style={styles.time}>{time(message.created_at)}</Text>{mine && <Check size={13} color="#1A73E8" />}</View>
-            </View>
-          </View>
-        );
-      })}
-    </ScrollView>
+    </View>
   );
+
+  if (!items?.length) return <ScrollView style={styles.thread} contentContainerStyle={styles.messages} keyboardShouldPersistTaps="handled">{header}</ScrollView>;
+
+  return (
+    <View style={styles.thread}>
+      <FlashList
+        ref={thread}
+        style={styles.thread}
+        overrideProps={Platform.OS === "web" ? { style: disableBrowserScrollAnchoring } : undefined}
+        contentContainerStyle={styles.threadPadding}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        data={items}
+        keyExtractor={messageKey}
+        initialScrollIndex={items.length - 1}
+        onLoad={() => { void thread.current?.scrollToEnd({ animated: false }); }}
+        onLayout={({ nativeEvent }) => updateBottom({ viewport: nativeEvent.layout.height })}
+        onContentSizeChange={(_, height) => updateBottom({ content: height })}
+        onScroll={({ nativeEvent }) => updateBottom({ offset: nativeEvent.contentOffset.y,
+          viewport: nativeEvent.layoutMeasurement.height, content: nativeEvent.contentSize.height })}
+        scrollEventThrottle={16}
+        maintainVisibleContentPosition={atBottom ? threadScrollPosition : undefined}
+        ListHeaderComponent={messages.isRefetchError || messages.data?.has_more ? header : undefined}
+        ListHeaderComponentStyle={styles.threadHeaderSpacing}
+        ItemSeparatorComponent={MessageSeparator}
+        renderItem={({ item: message }) => {
+          const mine = message.sender_id === userId;
+          const location = message.location;
+          return (
+            <View style={[styles.messageRow, mine ? styles.mineRow : styles.theirRow]}>
+              <View style={[styles.bubble, mine ? styles.mineBubble : styles.theirBubble]}>
+                {!mine && conversation.kind === "group" && <Text style={styles.senderName}>{message.sender_name}</Text>}
+                {message.text && <Text style={styles.messageText}>{message.text}</Text>}
+                {message.media && <Image source={backendImageUrl(message.media.url)} style={styles.media} contentFit="cover"
+                  recyclingKey={message.id} loading="lazy" cachePolicy="none" accessible accessibilityLabel="Shared photo" />}
+                {location && (
+                  <Pressable style={styles.locationCard} accessibilityRole="link" accessibilityLabel={location.label || "Open shared location"}
+                    onPress={() => openLocation(location.latitude, location.longitude)}>
+                    <MapPin size={19} color={palette.primary} />
+                    <View>
+                      <Text style={styles.locationTitle}>{location.label || "Shared location"}</Text>
+                      <Text style={styles.locationMeta}>{location.latitude.toFixed(5)}, {location.longitude.toFixed(5)}</Text>
+                    </View>
+                  </Pressable>
+                )}
+                <View style={styles.timeRow}><Text style={styles.time}>{time(message.created_at)}</Text>{mine && <Check size={13} color="#1A73E8" />}</View>
+              </View>
+            </View>
+          );
+        }}
+      />
+      {!atBottom && unreadCount > 0 && newestId !== lastSeenId && (
+        <View style={styles.newMessages}>
+          <AppButton title="New messages" onPress={() => { void thread.current?.scrollToEnd({ animated: false }); }} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+function MessageSeparator() {
+  return <View style={styles.messageSeparator} />;
 }
 
 type NewConversationProps = {
@@ -500,6 +578,11 @@ function NewConversationModal({
 
 const styles = StyleSheet.create({
   thread: { flex: 1 },
+  newMessages: { position: "absolute", bottom: 8, alignSelf: "center" },
+  threadPadding: { paddingVertical: 8 },
+  threadHeader: { gap: 7 },
+  threadHeaderSpacing: { paddingBottom: 7 },
+  messageSeparator: { height: 7 },
   issue: { color: palette.danger, textAlign: "center", padding: 8 },
   failureActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "center" },
   modalClose: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },

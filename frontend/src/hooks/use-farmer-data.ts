@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useIsFocused } from "expo-router";
 
 import { fetchCurrentAccount, fetchFarmIrrigationReport, fetchFarmIrrigationReports, fetchFarms, REPORT_REFRESH_MS } from "@/services/api";
 import { useAppStore } from "@/store/appStore";
@@ -17,13 +18,14 @@ export function useFarmerAccount() {
 
 export function useFarmReport(farmId?: string, date?: string) {
   const userId = useAppStore((state) => state.auth.userId);
+  const focused = useIsFocused();
   return useQuery({
     queryKey: ["farm-irrigation", userId, farmId, date],
     queryFn: ({ signal }) => fetchFarmIrrigationReport(farmId || "", date || "", signal),
     enabled: Boolean(farmId && date),
     staleTime: REPORT_REFRESH_MS,
     refetchOnMount: "always",
-    refetchInterval: REPORT_REFRESH_MS,
+    refetchInterval: focused ? REPORT_REFRESH_MS : false,
   });
 }
 

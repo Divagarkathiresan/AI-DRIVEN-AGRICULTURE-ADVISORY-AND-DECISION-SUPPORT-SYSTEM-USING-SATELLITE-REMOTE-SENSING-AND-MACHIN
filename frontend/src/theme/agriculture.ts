@@ -1,5 +1,5 @@
 export const palette = {
-  primary: "#159447",
+  primary: "#087A38",
   primaryDark: "#087A38",
   secondary: "#22A447",
   lightGreen: "#EAF7E8",
@@ -11,7 +11,7 @@ export const palette = {
   muted: "#6B6B6B",
   caption: "#8A8A8A",
   warning: "#F2B233",
-  danger: "#E55353",
+  danger: "#B42318",
   success: "#22A447",
   surfaceGreen: "#EAF7E8",
   sky: "#DDF4F1",

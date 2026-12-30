@@ -4,7 +4,7 @@ import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { File as NativeFile } from "expo-file-system";
 import { useMutation } from "@tanstack/react-query";
 import { Image, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { AlertTriangle, Camera, CheckCircle2, ImagePlus, ShieldAlert, Stethoscope } from "lucide-react-native";
+import { AlertTriangle, Camera, CheckCircle2, ImagePlus, ShieldAlert, Stethoscope } from "@/components/icons";
 
 import { AppScreen } from "@/components/screen";
 import { AppButton, Card, RotatingSquareLoader, SectionHeader } from "@/components/ui";

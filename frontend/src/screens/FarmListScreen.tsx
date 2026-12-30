@@ -1,6 +1,6 @@
 import React from "react";
 import { FlashList } from "@shopify/flash-list";
-import { MapPin, Plus, RotateCcw, Sprout } from "lucide-react-native";
+import { MapPin, Plus, RotateCcw, Sprout } from "@/components/icons";
 import { router } from "expo-router";
 import { Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 
